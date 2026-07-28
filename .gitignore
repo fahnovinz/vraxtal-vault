@@ -1,0 +1,56 @@
+# Dependencies
+node_modules/
+
+# Runtime secrets & live data (NEVER commit)
+app/data/secrets.json
+app/data/brankas.db
+app/data/brankas.db-*
+app/data/files/*
+!app/data/files/.gitkeep
+app/data/thumbs/*
+!app/data/thumbs/.gitkeep
+app/data/staging/*
+!app/data/staging/.gitkeep
+app/data/backups/
+backups/
+
+# Env / credentials / keys
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*credentials*
+*tunnel*.json
+!package.json
+!package-lock.json
+
+# Logs & OS junk
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Local agent / IDE / merge artifacts
+.codex/
+.claude/
+.cursor/
+.idea/
+.vscode/
+*.swp
+*~
+_merge-backup*/
+_prod-pull*/
+*.local
+
+# Build / temp
+tmp/
+temp/
+*.tar.gz
+*.zip
+!deploy/*.zip
+# keep docs; ignore accidental large dumps at root
+/VRAXTAL-VAULT-codebase-audit*.zip

@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="screen-orientation" content="portrait" />
+  <meta name="theme-color" content="#111318" media="(prefers-color-scheme: dark)" />
+  <meta name="theme-color" content="#111318" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="description" content="VRAXTAL VAULT" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="VAULT" />
+  <meta name="application-name" content="VAULT" />
+  <meta name="format-detection" content="telephone=no" />
+  <meta property="og:title" content="VRAXTAL VAULT" />
+  <meta property="og:description" content="VRAXTAL VAULT" />
+  <meta property="og:image" content="/branding/og-image.png?v=75" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:image" content="/branding/og-image.png?v=75" />
+  <title>VRAXTAL VAULT</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="/branding/favicon-32.png?v=75" />
+  <link rel="icon" type="image/png" sizes="16x16" href="/branding/favicon-16.png?v=75" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/branding/apple-touch-icon.png?v=75" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="/css/login.css?v=125" />
+  <link rel="stylesheet" href="/css/material-login.css?v=125" />
+</head>
+<body>
+  <!-- Phone landscape lock gate -->
+  <div class="portrait-lock-gate" id="portraitLockGate" hidden aria-hidden="true" role="dialog" aria-label="Portrait only">
+    <div class="portrait-lock-inner">
+      <div class="portrait-lock-icon" aria-hidden="true">📱</div>
+      <p class="portrait-lock-title">PORTRAIT ONLY</p>
+      <p class="portrait-lock-hint">Putar HP ke mode tegak (portrait)</p>
+    </div>
+  </div>
+
+  <!-- PWA install prompt (Android Chrome + iOS tip) -->
+  <div class="pwa-install" id="pwaInstall" hidden>
+    <div class="pwa-install-inner">
+      <div class="pwa-install-text">
+        <strong id="pwaInstallTitle">Install VAULT</strong>
+        <span id="pwaInstallHint">Pasang di HP biar buka seperti aplikasi</span>
+      </div>
+      <div class="pwa-install-actions">
+        <button type="button" class="pwa-install-btn" id="pwaInstallBtn">Install</button>
+        <button type="button" class="pwa-install-dismiss" id="pwaInstallDismiss" aria-label="Tutup">&times;</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="stage">
+    <div class="grain" aria-hidden="true"></div>
+    <div class="scanlines" aria-hidden="true"></div>
+
+    <div class="clearance">
+      <span class="dot"></span>ENCRYPTED PRIVATE CLOUD
+    </div>
+
+    <div class="card">
+      <div class="corner tl" aria-hidden="true"></div>
+      <div class="corner tr" aria-hidden="true"></div>
+      <div class="corner bl" aria-hidden="true"></div>
+      <div class="corner br" aria-hidden="true"></div>
+
+      <!-- Logo VRAXTAL seal &mdash; pure circle, no frame -->
+      <div class="seal" id="login-logo" aria-hidden="true">
+        <picture>
+          <source
+            type="image/webp"
+            srcset="/branding/logo-64.webp?v=73 64w, /branding/logo-128.webp?v=73 128w, /branding/logo-256.webp?v=73 256w"
+            sizes="88px"
+          />
+          <img
+            src="/branding/logo-128.png?v=73"
+            srcset="/branding/logo-64.png?v=73 64w, /branding/logo-128.png?v=73 128w, /branding/logo-256.png?v=73 256w"
+            sizes="88px"
+            width="88"
+            height="88"
+            alt=""
+            draggable="false"
+            decoding="async"
+            fetchpriority="high"
+          />
+        </picture>
+      </div>
+
+      <h1 class="vault-title">VRAXTAL VAULT</h1>
+      <div class="subtitle">Buka vault pribadi terenkripsi</div>
+      <div class="login-security-badges" aria-label="Perlindungan vault">
+        <span><i aria-hidden="true"></i>AES-256-GCM</span>
+        <span><i aria-hidden="true"></i>TOTP siap</span>
+      </div>
+
+      <form class="login-form" id="login-form" autocomplete="on">
+        <label for="login-pass">Password master</label>
+        <div class="input-wrap">
+          <input
+            type="password"
+            id="login-pass"
+            name="password"
+            autocomplete="current-password"
+            required
+            autofocus
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
+            maxlength="200"
+          />
+        </div>
+        <button type="submit" class="btn-auth" id="login-btn">Buka Vault</button>
+        <div class="status" id="login-error" role="alert" aria-live="polite"></div>
+      </form>
+
+      <div class="footer-id" id="sessionId">Sesi aman sedang disiapkan&hellip;</div>
+    </div>
+  </div>
+
+  <!-- Legacy TOTP / recovery only (passkey removed) -->
+  <div class="code-modal" id="totpModal" hidden aria-hidden="true">
+    <div class="code-modal-backdrop" id="totpBackdrop" aria-hidden="true"></div>
+    <div
+      class="code-panel"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="totpModalTitle"
+    >
+      <div class="code-panel-corner tl" aria-hidden="true"></div>
+      <div class="code-panel-corner tr" aria-hidden="true"></div>
+      <div class="code-panel-corner bl" aria-hidden="true"></div>
+      <div class="code-panel-corner br" aria-hidden="true"></div>
+
+      <div class="code-panel-head">
+        <h2 id="totpModalTitle" class="code-panel-title">Verifikasi keamanan</h2>
+        <p class="code-panel-sub" id="loginTotpLabel">Masukkan kode TOTP 6 digit</p>
+      </div>
+
+      <form id="totp-form" class="code-form" autocomplete="one-time-code">
+        <p id="passkeyHint" class="code-hint" hidden></p>
+        <div id="passkeyPanel" class="code-section" hidden>
+          <button type="button" class="code-btn primary code-btn-block" id="passkeyBtn" hidden>
+            USE FINGERPRINT
+          </button>
+        </div>
+
+        <div id="totpCodePanel" class="code-section">
+          <label class="code-label" for="login-totp">Kode authenticator</label>
+          <div class="code-input-wrap">
+            <input
+              type="text"
+              id="login-totp"
+              name="totp"
+              inputmode="numeric"
+              pattern="[0-9]*"
+              maxlength="6"
+              autocomplete="one-time-code"
+              autocapitalize="off"
+              spellcheck="false"
+              placeholder="······"
+              aria-describedby="totpModalErr"
+            />
+          </div>
+        </div>
+
+        <div id="loginRecoveryWrap" class="code-section" hidden>
+          <label class="code-label" for="login-recovery">RECOVERY CODE</label>
+          <div class="code-input-wrap code-input-wrap--recovery">
+            <input
+              type="text"
+              id="login-recovery"
+              name="recoveryCode"
+              maxlength="32"
+              autocomplete="off"
+              autocapitalize="characters"
+              spellcheck="false"
+              placeholder="VX-XXXX-XXXX-XXXX-XXXX"
+            />
+          </div>
+        </div>
+
+        <p id="totpModalErr" class="code-err" role="alert" hidden></p>
+
+        <div class="code-actions" id="codeActions">
+          <button type="button" class="code-btn ghost" id="totpCancel">Batal</button>
+          <button type="submit" class="code-btn primary" id="totpSubmit">Verifikasi</button>
+        </div>
+
+        <button type="button" class="code-link" id="useRecoveryToggle">
+          Use recovery code instead
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <script src="/js/login.js?v=125"></script>
+</body>
+</html>

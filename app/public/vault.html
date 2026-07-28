@@ -1,0 +1,743 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="screen-orientation" content="portrait" />
+  <meta name="theme-color" content="#111318" media="(prefers-color-scheme: dark)" />
+  <meta name="theme-color" content="#111318" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="description" content="VRAXTAL VAULT" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="VAULT" />
+  <meta name="application-name" content="VAULT" />
+  <meta name="format-detection" content="telephone=no" />
+  <meta property="og:title" content="VRAXTAL VAULT" />
+  <meta property="og:image" content="/branding/og-image.png?v=75" />
+  <title>VRAXTAL VAULT</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="/branding/favicon-32.png?v=75" />
+  <link rel="icon" type="image/png" sizes="16x16" href="/branding/favicon-16.png?v=75" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/branding/apple-touch-icon.png?v=75" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/css/style.css?v=125" />
+  <link rel="stylesheet" href="/css/material.css?v=125" />
+</head>
+<body class="vault-page material-app-v2">
+  <!-- Phone landscape lock gate -->
+  <div class="portrait-lock-gate" id="portraitLockGate" hidden aria-hidden="true" role="dialog" aria-label="Portrait only">
+    <div class="portrait-lock-inner">
+      <div class="portrait-lock-icon" aria-hidden="true">ðŸ“±</div>
+      <p class="portrait-lock-title">PORTRAIT ONLY</p>
+      <p class="portrait-lock-hint">Putar HP ke mode tegak (portrait)</p>
+    </div>
+  </div>
+
+  <!-- Mobile drawer backdrop -->
+  <div class="sidebar-backdrop" id="sidebarBackdrop" hidden aria-hidden="true"></div>
+
+  <!-- Sidebar: tools + stats + settings (kind filter is in toolbar) -->
+  <aside class="sidebar" id="sidebar" aria-label="Vault tools">
+    <div class="sidebar-head">
+      <div class="sidebar-brand">
+        <div class="logo-mark has-image" aria-hidden="true">
+          <picture>
+            <source
+              type="image/webp"
+              srcset="/branding/logo-64.webp?v=61 64w, /branding/logo-128.webp?v=61 128w, /branding/logo-256.webp?v=61 256w"
+              sizes="32px"
+            />
+            <img
+              src="/branding/logo-128.png?v=61"
+              srcset="/branding/logo-64.png?v=61 64w, /branding/logo-128.png?v=61 128w, /branding/logo-256.png?v=61 256w"
+              sizes="32px"
+              width="32"
+              height="32"
+              alt=""
+              decoding="async"
+            />
+          </picture>
+        </div>
+        <div class="sidebar-brand-text">
+          <div class="sidebar-title grad-text">VRAXTAL VAULT</div>
+          <span id="metaCount" class="meta-count">-</span>
+        </div>
+      </div>
+      <button type="button" class="sidebar-close" id="sidebarClose" aria-label="Close menu">&times;</button>
+    </div>
+
+    <section class="sidebar-stats" id="sidebarStats" aria-label="Library counts">
+      <p class="sidebar-section-label">Library</p>
+      <div class="stats-grid" role="group" aria-label="Library counts by type">
+        <button type="button" class="stat-cell" data-kind="photo"><span class="stat-n" id="statPhotos">-</span><span class="stat-l">Photo</span></button>
+        <button type="button" class="stat-cell" data-kind="video"><span class="stat-n" id="statVideos">-</span><span class="stat-l">Video</span></button>
+        <button type="button" class="stat-cell" data-kind="document"><span class="stat-n" id="statDocs">-</span><span class="stat-l">Docs</span></button>
+        <button type="button" class="stat-cell" data-kind="trash"><span class="stat-n" id="statTrash">-</span><span class="stat-l">Trash</span></button>
+      </div>
+      <div class="stat-status" id="statStatus" title="Encryption &amp; session">
+        <span class="stat-dot" id="statEncDot" aria-hidden="true"></span>
+        <span id="statEncLabel">Encryption -</span>
+      </div>
+    </section>
+
+    <nav class="sidebar-tools" aria-label="Quick actions">
+      <p class="sidebar-section-label">Actions</p>
+      <div class="sidebar-tools-grid">
+        <button type="button" id="uploadBtnSidebar" class="btn-primary sidebar-tool-btn sidebar-upload">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          <span>Upload</span>
+        </button>
+        <button type="button" id="refreshLibBtn" class="btn-ghost sidebar-tool-btn" title="Reload library">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.34 5.66"/><path d="M20 4v7h-7"/></svg>
+          <span>Refresh</span>
+        </button>
+        <button type="button" id="scrollTopBtn" class="btn-ghost sidebar-tool-btn" title="Scroll to top">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 5h14M12 19V8M7 13l5-5 5 5"/></svg>
+          <span>Top</span>
+        </button>
+        <button type="button" id="trashSidebarBtn" class="btn-ghost sidebar-tool-btn" data-kind="trash" title="Open trash (T)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>
+          <span>Lihat Trash</span><span class="tool-badge" id="trashBadge" hidden>0</span>
+        </button>
+        <button type="button" id="emptyTrashSidebarBtn" class="btn-ghost sidebar-tool-btn sidebar-tool-danger" title="Empty trash permanently">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/><path d="M9 10l6 6M15 10l-6 6"/></svg>
+          <span>Kosongkan</span>
+        </button>
+      </div>
+    </nav>
+
+    <section class="storage-bar sidebar-storage" id="storageBar" aria-label="Server storage">
+      <div class="storage-card-head">
+        <div>
+          <span class="storage-card-kicker">Server VPS</span>
+          <strong>Storage terenkripsi</strong>
+        </div>
+        <span class="encryption-pill"><span aria-hidden="true">&#128274;</span> AES-256</span>
+      </div>
+      <div class="storage-block" data-scope="device">
+        <div class="storage-block-label">Disk</div>
+        <div class="storage-block-value" id="storageText">Loading&hellip;</div>
+        <div class="storage-track" aria-hidden="true">
+          <div class="storage-fill" id="storageFill" style="width:0%"></div>
+        </div>
+        <span class="visually-hidden" id="storagePct">-</span>
+      </div>
+      <div class="storage-block" data-scope="vault">
+        <div class="storage-block-label">Vault</div>
+        <div class="storage-block-value" id="storageVault">-</div>
+        <div class="storage-track" aria-hidden="true">
+          <div class="storage-fill storage-fill-vault" id="storageFillVault" style="width:0%"></div>
+        </div>
+      </div>
+      <div id="storageSub" hidden></div>
+      <div id="storageFree" hidden></div>
+      <div id="storageAlert" class="storage-alert" hidden role="alert"></div>
+      <button type="button" class="storage-manage-btn" data-menu="server">
+        <span>Kelola server</span><span aria-hidden="true">&rsaquo;</span>
+      </button>
+    </section>
+
+    <nav class="sidebar-footer" aria-label="Security &amp; system">
+      <p class="sidebar-section-label">Security</p>
+      <div class="sidebar-footer-grid">
+        <div class="sidebar-link-group" role="group" aria-label="Security settings">
+          <button type="button" class="sidebar-link" data-menu="password">
+            <span class="sidebar-link-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 4l4 4M14 6l4 4"/></svg></span>
+            <span class="sidebar-link-label">Change key</span><span class="sidebar-link-arrow" aria-hidden="true">&rsaquo;</span>
+          </button>
+          <button type="button" class="sidebar-link" data-menu="2fa">
+            <span class="sidebar-link-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 4v5c0 5-3.4 8-8 9-4.6-1-8-4-8-9V7l8-4z"/><path d="M9 12l2 2 4-4"/></svg></span>
+            <span class="sidebar-link-label">Keamanan</span><span class="sidebar-link-arrow" aria-hidden="true">&rsaquo;</span>
+          </button>
+          <button type="button" class="sidebar-link" data-menu="audit">
+            <span class="sidebar-link-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 4h8M9 3h6v3H9zM6 5h12v16H6z"/><path d="M9 11h6M9 15h6"/></svg></span>
+            <span class="sidebar-link-label">Audit log</span><span class="sidebar-link-arrow" aria-hidden="true">&rsaquo;</span>
+          </button>
+          <button type="button" id="logoutAllBtn" class="sidebar-link sidebar-logout-all" title="Cabut sesi di perangkat/browser lain; perangkat ini tetap login">
+            <span class="sidebar-link-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 7V5a2 2 0 0 1 2-2h8v18h-8a2 2 0 0 1-2-2v-2"/><path d="M13 12H3M6 9l-3 3 3 3"/></svg></span>
+            <span class="sidebar-link-label">Logout others</span><span class="sidebar-link-arrow" aria-hidden="true">&rsaquo;</span>
+          </button>
+        </div>
+        <button type="button" id="logoutBtn" class="sidebar-link sidebar-logout">
+          <span class="sidebar-link-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 17l5-5-5-5M15 12H3M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/></svg></span>
+          <span class="sidebar-link-label">Logout</span><span class="sidebar-link-arrow" aria-hidden="true">&rsaquo;</span>
+        </button>
+      </div>
+    </nav>
+  </aside>
+
+  <div class="vault-shell">
+    <!-- Material app bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button type="button" class="icon-btn-bar" id="sidebarToggle" aria-label="Show sidebar" title="Show / hide sidebar" aria-controls="sidebar" aria-expanded="false">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M4 7h16M4 12h16M4 17h16"/>
+          </svg>
+        </button>
+        <div class="topbar-shield" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l8 4v5c0 5-3.4 8-8 9-4.6-1-8-4-8-9V7l8-4z"/><path d="M9 12l2 2 4-4"/></svg>
+        </div>
+        <div class="topbar-title-wrap">
+          <h1 class="topbar-page-title">Vault Rahasia</h1>
+          <span id="metaCountTop" class="meta-count topbar-meta">Personal cloud terenkripsi</span>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <button type="button" id="uploadBtn" class="btn-primary topbar-upload" title="Upload">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          <span class="label">Upload</span>
+        </button>
+      </div>
+    </header>
+
+    <section class="vault-overview" aria-labelledby="vaultHeroTitle">
+      <div class="vault-screen-head">
+        <div class="vault-screen-title">
+          <div class="vault-screen-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l8 4v5c0 5-3.4 8-8 9-4.6-1-8-4-8-9V7l8-4z"/><path d="M8.8 12.2l2.1 2.1 4.5-4.7"/></svg>
+          </div>
+          <div>
+            <p>PRIVATE CLOUD</p>
+            <h2 id="vaultHeroTitle">Vault Rahasia</h2>
+            <span>AES-256-GCM at-rest &middot; sesi terautentikasi</span>
+          </div>
+        </div>
+        <button type="button" class="vault-lock-icon" id="lockVaultBtn" title="Akhiri sesi dan kunci vault" aria-label="Kunci vault">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 018 0v3"/></svg>
+        </button>
+      </div>
+
+      <div class="vault-overview-grid">
+        <article class="vault-security-banner">
+          <div class="vault-banner-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 4v5c0 5-3.4 8-8 9-4.6-1-8-4-8-9V7l8-4z"/><path d="M9 12l2 2 4-4"/></svg>
+          </div>
+          <div>
+            <strong>Perlindungan aktif</strong>
+            <p>Isi file terenkripsi di server dan didekripsi streaming hanya saat sesi Vault aktif.</p>
+            <div class="vault-security-badges" aria-label="Status keamanan">
+              <span class="security-chip is-success" id="heroEncryptionStatus"><span class="chip-dot"></span>Memeriksa enkripsi</span>
+              <span class="security-chip" id="heroBackupStatus"><span class="chip-dot"></span>Memeriksa backup</span>
+            </div>
+          </div>
+        </article>
+
+        <article class="main-storage-card" aria-label="Pemakaian storage VPS">
+          <div class="main-storage-head">
+            <div class="main-storage-title">
+              <span class="main-storage-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 16a4 4 0 01.8-7.9A6 6 0 0117.4 9 3.5 3.5 0 0117 16H5z"/><path d="M9 12l2 2 4-4"/></svg>
+              </span>
+              <div><strong>Server VPS Storage</strong><small>vault.vraxtal.site</small></div>
+            </div>
+            <span class="encryption-pill"><span aria-hidden="true">&#128274;</span> AES-256</span>
+          </div>
+          <div class="main-storage-track" aria-hidden="true"><span id="mainStorageFill" style="width:0%"></span></div>
+          <div class="main-storage-values">
+            <span id="mainStorageCaption">Memuat kapasitas&hellip;</span>
+            <strong id="mainStoragePct">0%</strong>
+          </div>
+          <div class="main-storage-footer">
+            <span id="mainVaultBytes">Vault &mdash;</span>
+            <button type="button" id="serverCenterBtn">Kelola VPS <span aria-hidden="true">&rsaquo;</span></button>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section class="library-heading" aria-labelledby="libraryTitle">
+      <div>
+        <p>KOLEKSI TERENKRIPSI</p>
+        <h2 id="libraryTitle">Semua Berkas</h2>
+      </div>
+      <span id="libraryCount">0 item</span>
+    </section>
+
+    <div class="toolbar">
+      <div class="kind-filter" id="kindFilter" role="tablist" aria-label="Filter by type">
+        <!-- Sliding active pill &mdash; follows finger during kind swipe -->
+        <span class="kind-pill" id="kindPill" aria-hidden="true"></span>
+        <button type="button" class="kind-chip active" data-kind="all" role="tab" aria-selected="true">All</button>
+        <button type="button" class="kind-chip" data-kind="photo" role="tab" aria-selected="false">Photo</button>
+        <button type="button" class="kind-chip" data-kind="video" role="tab" aria-selected="false">Video</button>
+        <button type="button" class="kind-chip" data-kind="document" role="tab" aria-selected="false">Docs</button>
+      </div>
+      <div class="sort-dropdown" id="sortDropdown">
+        <button
+          type="button"
+          class="sort-trigger"
+          id="sortTrigger"
+          aria-haspopup="listbox"
+          aria-expanded="false"
+          aria-controls="sortMenu"
+          aria-label="Sort"
+        >
+          <span class="sort-trigger-label" id="sortLabel">Newest</span>
+          <span class="sort-caret" aria-hidden="true"></span>
+        </button>
+        <ul class="sort-menu" id="sortMenu" role="listbox" aria-label="Sort options" tabindex="-1">
+          <li role="option" class="sort-option" data-value="newest" aria-selected="true">Newest</li>
+          <li role="option" class="sort-option" data-value="oldest" aria-selected="false">Oldest</li>
+          <li role="option" class="sort-option" data-value="name" aria-selected="false">Name A-Z</li>
+          <li role="option" class="sort-option" data-value="name_desc" aria-selected="false">Name Z-A</li>
+          <li role="option" class="sort-option" data-value="largest" aria-selected="false">Largest</li>
+          <li role="option" class="sort-option" data-value="smallest" aria-selected="false">Smallest</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="search-row" id="searchRow">
+      <div class="search-wrap">
+        <input
+          type="search"
+          id="searchInput"
+          placeholder="Search name, notes, tags&hellip;"
+          maxlength="160"
+          autocomplete="off"
+          enterkeyhint="search"
+          aria-label="Search vault"
+        />
+        <button type="button" class="search-clear" id="searchClear" hidden aria-label="Clear search">&times;</button>
+      </div>
+    </div>
+    <div id="tagFilterBar" class="tag-filter-bar" hidden aria-label="Filter by tag"></div>
+
+    <div id="bulkBar" class="bulk-bar" hidden>
+      <span id="bulkCount">0 selected</span>
+      <div class="bulk-actions">
+        <button type="button" class="btn-secondary bulk-btn bulk-btn-icon" id="bulkDownload" hidden title="Download" aria-label="Download">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/>
+          </svg>
+        </button>
+        <button type="button" class="btn-secondary bulk-btn" id="bulkRestore" hidden>Restore</button>
+        <button type="button" class="btn-danger bulk-btn" id="bulkTrash">Trash</button>
+        <button type="button" class="btn-danger bulk-btn bulk-btn-purge" id="bulkPurge" hidden title="Delete forever" aria-label="Delete forever">Purge</button>
+        <button type="button" class="btn-ghost bulk-btn" id="bulkClear">Clear</button>
+      </div>
+    </div>
+
+    <div id="trashBar" class="trash-bar" hidden>
+      <span>Items in trash auto-delete after 30 days.</span>
+      <button type="button" class="btn-danger btn-sm" id="emptyTrashBtn">Empty trash</button>
+    </div>
+
+    <input type="file" id="fileInput" class="file-input-hidden" multiple
+      accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.rtf,.txt,.csv,.md,.json,.zip,.rar,.7z,.mp4,.webm,.mov,.avi,.mkv,.m4v,.jpg,.jpeg,.png,.webp,.gif,.heic,.heif,.avif,.bmp" />
+
+    <div id="uploadProgress" class="upload-progress-bar" hidden aria-live="polite">
+      <div class="up-head">
+        <span class="up-label" id="progressLabel">UPLOADING</span>
+        <span class="up-pct" id="progressPct">0%</span>
+      </div>
+      <div class="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progressBar">
+        <div class="progress-fill" id="progressFill"></div>
+      </div>
+      <div class="up-meta">
+        <span class="up-file" id="progressText">Preparing...</span>
+        <span class="up-count" id="progressCount"></span>
+      </div>
+      <div class="upload-controls" id="uploadControls">
+        <button type="button" class="btn-secondary btn-sm" id="uploadPause">Pause</button>
+        <button type="button" class="btn-ghost btn-sm" id="uploadCancel">Cancel</button>
+      </div>
+    </div>
+
+    <main class="panel">
+      <!-- Adjacent kinds are prefetched into real panes so a swipe stays continuous. -->
+      <div class="library-swipe-viewport" id="librarySwipeViewport">
+        <div class="library-swipe-track" id="librarySwipeTrack">
+          <div class="library-pane library-pane-neighbor library-pane-prev" id="libraryPanePrev" aria-hidden="true"></div>
+          <div class="library-pane library-pane-main" id="libraryPaneMain">
+            <div id="mediaGrid" class="media-grid"></div>
+            <div id="docList" class="doc-list hidden"></div>
+          </div>
+          <div class="library-pane library-pane-neighbor library-pane-next" id="libraryPaneNext" aria-hidden="true"></div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <nav class="mobile-bottom-nav" aria-label="Navigasi Vault">
+    <button type="button" class="bottom-nav-item is-active" data-bottom-kind="all" aria-label="Semua berkas">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h7l2 2h9v11H3z"/></svg><span>Berkas</span>
+    </button>
+    <button type="button" class="bottom-nav-item smart-chip" data-smart="pinned" aria-pressed="false" aria-label="Favorit">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z"/></svg><span>Favorit</span>
+    </button>
+    <button type="button" class="bottom-upload-fab" id="mobileUploadFab" aria-label="Upload file">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+    </button>
+    <button type="button" class="bottom-nav-item" id="bottomServerBtn" aria-label="Server VPS">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="4" width="16" height="6" rx="2"/><rect x="4" y="14" width="16" height="6" rx="2"/><path d="M8 7h.01M8 17h.01"/></svg><span>Server</span>
+    </button>
+    <button type="button" class="bottom-nav-item" id="bottomMenuBtn" aria-label="Menu lainnya">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></svg><span>Menu</span>
+    </button>
+  </nav>
+
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-labelledby="lightboxName" aria-hidden="true">
+    <div class="lightbox-bg" aria-hidden="true"></div>
+
+    <header class="lightbox-top">
+      <div class="lightbox-top-left">
+        <span class="lightbox-brand">PREVIEW</span>
+        <span class="lightbox-pos" id="lightboxPos" hidden></span>
+      </div>
+      <button type="button" class="lightbox-close" id="lightboxClose" aria-label="Close">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+          <path d="M6 6l12 12M18 6L6 18"/>
+        </svg>
+      </button>
+    </header>
+
+    <button type="button" class="lightbox-nav lightbox-prev" id="lightboxPrev" aria-label="Previous" hidden title="Previous (<-)">
+      <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+    </button>
+    <button type="button" class="lightbox-nav lightbox-next" id="lightboxNext" aria-label="Next" hidden title="Next (->)">
+      <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>
+    </button>
+
+    <div class="lightbox-content" id="lightboxContent">
+      <div class="viewer-stage" id="viewerStage">
+        <div class="viewer-loading" id="viewerLoading" hidden>
+          <div class="spinner" aria-hidden="true"></div>
+          <span>Loading...</span>
+        </div>
+        <img id="lightboxImg" class="hidden" alt="" decoding="async" draggable="false" />
+        <video
+          id="lightboxVideo"
+          class="hidden"
+          controls
+          controlsList="nodownload noremoteplayback"
+          disablePictureInPicture
+          playsinline
+          webkit-playsinline
+          preload="auto"
+          draggable="false"
+        ></video>
+        <iframe id="lightboxPdf" class="hidden pdf-frame" title="PDF preview"></iframe>
+        <div id="lightboxDoc" class="hidden doc-preview-fallback">
+          <div class="doc-preview-icon" aria-hidden="true"></div>
+          <p>Preview not available for this format</p>
+          <button type="button" class="btn-primary" id="lightboxDocDownload">Download file</button>
+        </div>
+      </div>
+
+      <div class="lightbox-meta">
+        <div class="lightbox-meta-main">
+          <div class="lightbox-name" id="lightboxName"></div>
+          <div class="lightbox-info" id="lightboxInfo"></div>
+          <div class="lightbox-tags" id="lightboxTags"></div>
+          <section class="viewer-note-card" id="viewerNoteCard" hidden aria-labelledby="viewerNoteTitle">
+            <div class="viewer-note-head">
+              <strong id="viewerNoteTitle">Catatan pribadi</strong>
+              <button type="button" id="viewerNoteCopy" class="viewer-copy-btn">Salin</button>
+            </div>
+            <p id="viewerNoteText"></p>
+          </section>
+          <section class="viewer-security-card" aria-label="Spesifikasi enkripsi file">
+            <div class="viewer-security-title">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l8 4v5c0 5-3.4 8-8 9-4.6-1-8-4-8-9V7l8-4z"/><path d="M9 12l2 2 4-4"/></svg>
+              <strong>Enkripsi at-rest server</strong>
+            </div>
+            <dl>
+              <div><dt>Algoritma</dt><dd>AES-256-GCM</dd></div>
+              <div><dt>Ukuran</dt><dd id="viewerSecuritySize">-</dd></div>
+              <div><dt>Diunggah</dt><dd id="viewerSecurityDate">-</dd></div>
+              <div><dt>Status</dt><dd id="viewerSecurityStatus">Terenkripsi</dd></div>
+            </dl>
+          </section>
+          <div class="tag-edit-row" id="tagEditRow" hidden>
+            <input type="text" id="tagInput" placeholder="Tags, comma separated" autocomplete="off" />
+            <button type="button" class="btn-secondary btn-sm" id="tagSaveBtn">Save</button>
+          </div>
+        </div>
+        <div class="lightbox-actions">
+          <button type="button" id="lightboxActionsBtn" class="lb-btn" title="File actions">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M20.6 13.4l-7.2 7.2a2 2 0 01-2.8 0L3 13V4h9l8.6 8.6a2 2 0 010 2.8z"/><circle cx="7.5" cy="7.5" r="1.2" fill="currentColor" stroke="none"/></svg>
+            <span>Actions</span>
+          </button>
+          <button type="button" id="lightboxDownload" class="lb-btn lb-btn-accent" title="Download">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/></svg>
+            <span>Save</span>
+          </button>
+          <button type="button" id="lightboxDelete" class="lb-btn lb-btn-danger" title="Trash">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
+            <span>Trash</span>
+          </button>
+          <button type="button" id="lightboxCloseBtn" class="lb-btn" title="Close">
+            <span>Close</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="passwordModal" hidden aria-hidden="true">
+    <div class="modal" role="dialog" aria-labelledby="passwordModalTitle">
+      <div class="modal-head">
+        <h2 id="passwordModalTitle">Change key</h2>
+        <button type="button" class="modal-x" id="passwordModalClose" aria-label="Close">x</button>
+      </div>
+      <form id="passwordForm" autocomplete="off">
+        <div class="field">
+          <label for="currentPassword">Current key</label>
+          <input type="password" id="currentPassword" name="currentPassword" required maxlength="200" autocomplete="current-password" />
+        </div>
+        <div class="field">
+          <label for="newPassword">New key</label>
+          <input type="password" id="newPassword" name="newPassword" required minlength="12" maxlength="200" autocomplete="new-password" placeholder="12-200 chars" />
+        </div>
+        <div class="field">
+          <label for="confirmPassword">Confirm new key</label>
+          <input type="password" id="confirmPassword" name="confirmPassword" required minlength="12" maxlength="200" autocomplete="new-password" />
+        </div>
+        <p id="passwordFormError" class="error-msg" hidden></p>
+        <div class="modal-actions">
+          <button type="button" class="btn-ghost" id="passwordModalCancel">Cancel</button>
+          <button type="submit" class="btn-primary" id="passwordSubmit">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="confirmModal" hidden aria-hidden="true">
+    <div class="modal" role="dialog" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
+      <div class="modal-head">
+        <h2 id="confirmTitle">Confirm</h2>
+        <button type="button" class="modal-x" id="confirmClose" aria-label="Close">x</button>
+      </div>
+      <p class="modal-lead" id="confirmMessage">Are you sure?</p>
+      <p id="confirmDetail" class="confirm-detail" hidden></p>
+      <div class="modal-actions">
+        <button type="button" class="btn-ghost" id="confirmCancel">Cancel</button>
+        <button type="button" class="btn-danger" id="confirmOk">Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="totpModal" hidden aria-hidden="true">
+    <div class="modal modal-wide" role="dialog" aria-labelledby="totpModalTitle">
+      <div class="modal-head">
+        <h2 id="totpModalTitle">Keamanan login (2FA)</h2>
+        <button type="button" class="modal-x" id="totpModalClose" aria-label="Close">x</button>
+      </div>
+      <div id="totpStatus" class="modal-lead">Loading...</div>
+
+      <div id="passkeyListWrap" hidden>
+        <ul id="passkeyList" class="passkey-list" style="list-style:none;padding:0;margin:0 0 1rem;"></ul>
+      </div>
+
+      <div id="totpSetup" hidden>
+        <p class="modal-lead">
+          Masukkan secret ke Google Authenticator / Authy (entry manual), lalu isi kode 6 digit.
+        </p>
+        <div class="field">
+          <label for="totpSecret">Secret (manual entry)</label>
+          <input type="text" id="totpSecret" readonly autocomplete="off" spellcheck="false" />
+        </div>
+        <div class="field">
+          <label for="totpEnableCode">Kode verifikasi</label>
+          <input
+            type="text"
+            id="totpEnableCode"
+            inputmode="numeric"
+            pattern="[0-9]*"
+            maxlength="6"
+            autocomplete="one-time-code"
+            placeholder="000000"
+          />
+        </div>
+        <button type="button" class="btn-primary" id="totpEnableBtn">Aktifkan 2FA</button>
+      </div>
+
+      <div id="totpDisable" hidden>
+        <p class="modal-lead">Nonaktifkan 2FA. Butuh password + kode TOTP saat ini.</p>
+        <div class="field">
+          <label for="totpDisablePass">Password</label>
+          <input type="password" id="totpDisablePass" autocomplete="current-password" />
+        </div>
+        <div class="field">
+          <label for="totpDisableCode">Kode 2FA</label>
+          <input
+            type="text"
+            id="totpDisableCode"
+            inputmode="numeric"
+            maxlength="6"
+            autocomplete="one-time-code"
+            placeholder="000000"
+          />
+        </div>
+        <button type="button" class="btn-danger" id="totpDisableBtn">Nonaktifkan 2FA</button>
+      </div>
+
+      <section id="recoveryCodes" class="recovery-codes" hidden aria-labelledby="recoveryCodesTitle">
+        <h3 id="recoveryCodesTitle">Recovery codes</h3>
+        <p class="modal-lead" id="recoveryStatus">Opsional setelah 2FA aktif.</p>
+      </section>
+      <p id="totpError" class="error-msg" hidden></p>
+      <div class="modal-actions">
+        <button type="button" class="btn-ghost" id="totpModalCancel">Close</button>
+        <button type="button" class="btn-secondary" id="totpSetupBtn" hidden>Setup 2FA</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="reauthModal" hidden aria-hidden="true">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="reauthTitle">
+      <div class="modal-head">
+        <h2 id="reauthTitle">Confirm identity</h2>
+        <button type="button" class="modal-x" id="reauthClose" aria-label="Close">x</button>
+      </div>
+      <p class="modal-lead">Password required to permanently delete files.</p>
+      <div class="field">
+        <label for="reauthPassword">Password</label>
+        <input type="password" id="reauthPassword" autocomplete="current-password" maxlength="200" />
+      </div>
+      <div class="field" id="reauthTotpField" hidden>
+        <label for="reauthTotp">2FA code (legacy)</label>
+        <input type="text" id="reauthTotp" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" />
+      </div>
+      <p class="error-msg" id="reauthError" hidden></p>
+      <div class="modal-actions">
+        <button type="button" class="btn-ghost" id="reauthCancel">Cancel</button>
+        <button type="button" class="btn-primary" id="reauthSubmit">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="actionModal" hidden aria-hidden="true">
+    <div class="modal action-sheet" role="dialog" aria-modal="true" aria-labelledby="actionTitle">
+      <div class="action-sheet-handle" aria-hidden="true"></div>
+      <div class="modal-head action-sheet-head">
+        <div class="action-head-text">
+          <p class="action-kicker" id="actionTitle">File actions</p>
+          <h2 class="action-file-name" id="actionFileName"></h2>
+          <p class="action-file-meta" id="actionFileMeta"></p>
+        </div>
+        <button type="button" class="modal-x action-sheet-x" id="actionClose" aria-label="Close">x</button>
+      </div>
+      <div class="action-sheet-body">
+        <div class="field action-field">
+          <label for="actionNotes">Notes</label>
+          <textarea id="actionNotes" rows="3" maxlength="2000" placeholder="Private notes for this file"></textarea>
+        </div>
+        <div class="field action-field">
+          <label for="actionTags">Tags</label>
+          <input type="text" id="actionTags" maxlength="660" autocomplete="off" placeholder="work, receipt, archive" />
+        </div>
+        <p class="error-msg" id="actionError" hidden></p>
+        <div class="action-grid" id="actionGrid">
+          <button type="button" class="action-chip" id="actionRename">Rename</button>
+          <button type="button" class="action-chip" id="actionPin">Pin</button>
+          <button type="button" class="action-chip" id="actionDownload">Download</button>
+          <button type="button" class="action-chip action-chip-danger" id="actionTrash">Trash</button>
+          <button type="button" class="action-chip" id="actionRestore" hidden>Restore</button>
+        </div>
+      </div>
+      <div class="modal-actions action-sheet-footer">
+        <button type="button" class="btn-ghost" id="actionCancel">Close</button>
+        <button type="button" class="btn-primary" id="actionSave">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="auditModal" hidden aria-hidden="true">
+    <div class="modal modal-wide" role="dialog" aria-labelledby="auditModalTitle">
+      <div class="modal-head">
+        <h2 id="auditModalTitle">Audit log</h2>
+        <button type="button" class="modal-x" id="auditModalClose" aria-label="Close">x</button>
+      </div>
+      <div class="audit-list" id="auditList">Loading...</div>
+      <div class="modal-actions">
+        <button type="button" class="btn-ghost" id="auditModalCancel">Close</button>
+        <button type="button" class="btn-secondary" id="auditRefresh">Refresh</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="serverModal" hidden aria-hidden="true">
+    <div class="modal modal-wide server-modal" role="dialog" aria-modal="true" aria-labelledby="serverModalTitle">
+      <div class="modal-head">
+        <div>
+          <p class="modal-kicker">Runtime nyata</p>
+          <h2 id="serverModalTitle">Server VPS &amp; enkripsi</h2>
+        </div>
+        <button type="button" class="modal-x" id="serverModalClose" aria-label="Tutup">&times;</button>
+      </div>
+      <p class="modal-lead">Status ini dibaca langsung dari Vault. Konfigurasi sensitif dan credential tidak pernah ditampilkan di browser.</p>
+
+      <div class="server-status-grid" aria-live="polite">
+        <article><span>Endpoint</span><strong>vault.vraxtal.site</strong><small>Cloudflare Tunnel &rarr; 127.0.0.1:3002</small></article>
+        <article><span>Service</span><strong id="serverServiceStatus">Memeriksa&hellip;</strong><small>Node.js / Express</small></article>
+        <article><span>Enkripsi</span><strong id="serverEncryptionStatus">Memeriksa&hellip;</strong><small>Password-wrapped data key</small></article>
+        <article><span>Backup</span><strong id="serverBackupStatus">Memeriksa&hellip;</strong><small id="serverBackupDetail">Snapshot terverifikasi</small></article>
+      </div>
+
+      <section class="server-storage-card" aria-label="Pemakaian storage VPS">
+        <div class="server-storage-head"><span>Storage VPS</span><strong id="serverStorageText">Memeriksa&hellip;</strong></div>
+        <div class="server-storage-track"><span id="serverStorageFill" style="width:0%"></span></div>
+        <div class="server-storage-meta"><span id="serverStorageFree">-</span><span id="serverVaultUsed">-</span></div>
+      </section>
+
+      <div class="server-guide-tabs" role="tablist" aria-label="Toolkit server">
+        <button type="button" class="server-guide-tab is-active" data-server-tab="health" role="tab" aria-selected="true">Health check</button>
+        <button type="button" class="server-guide-tab" data-server-tab="deploy" role="tab" aria-selected="false">Deploy</button>
+        <button type="button" class="server-guide-tab" data-server-tab="security" role="tab" aria-selected="false">Keamanan</button>
+      </div>
+      <div class="server-guide-panel" data-server-panel="health">
+        <div class="server-code-head"><strong>Cek service + loopback</strong><button type="button" class="server-copy-btn" data-copy-target="serverHealthCode">Salin</button></div>
+        <pre id="serverHealthCode"><code>ssh vault "systemctl is-active brankas cloudflared-inz; curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:3002/"</code></pre>
+      </div>
+      <div class="server-guide-panel" data-server-panel="deploy" hidden>
+        <div class="server-code-head"><strong>Deploy code dari repo lokal</strong><button type="button" class="server-copy-btn" data-copy-target="serverDeployCode">Salin</button></div>
+        <pre id="serverDeployCode"><code>cd C:\Users\fahno\Documents\vraxtal-vault
+.\deploy\deploy-code.ps1 -SkipNpm</code></pre>
+      </div>
+      <div class="server-guide-panel" data-server-panel="security" hidden>
+        <ul class="server-security-list">
+          <li><strong>AES-256-GCM</strong><span>Isi file terenkripsi per chunk di disk.</span></li>
+          <li><strong>Password + TOTP</strong><span>Data key hanya dibuka setelah autentikasi berhasil.</span></li>
+          <li><strong>Private loopback</strong><span>Node hanya listen di 127.0.0.1:3002.</span></li>
+        </ul>
+      </div>
+      <p class="error-msg" id="serverModalError" hidden></p>
+      <div class="modal-actions">
+        <button type="button" class="btn-ghost" id="serverModalCancel">Tutup</button>
+        <button type="button" class="btn-primary" id="serverRefreshBtn">Tes koneksi</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="dupModal" hidden aria-hidden="true">
+    <div class="modal modal-wide" role="dialog" aria-labelledby="dupModalTitle">
+      <div class="modal-head">
+        <h2 id="dupModalTitle">Possible duplicate</h2>
+        <button type="button" class="modal-x" id="dupModalClose" aria-label="Close">x</button>
+      </div>
+      <p class="dup-lead" id="dupLead">Some files have the same name and size as items in the vault.</p>
+      <ul class="dup-list" id="dupList"></ul>
+      <p class="dup-hint" id="dupHint"></p>
+      <div class="modal-actions modal-actions-stack">
+        <button type="button" class="btn-primary" id="dupSkipAll">
+          Skip all existing - upload new only
+        </button>
+        <button type="button" class="btn-secondary" id="dupUploadAll">
+          Upload all anyway
+        </button>
+        <button type="button" class="btn-ghost" id="dupCancel">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="/js/vault.js?v=125"></script>
+</body>
+</html>

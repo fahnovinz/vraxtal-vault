@@ -1,0 +1,44 @@
+{
+  "name": "vraxtal-vault",
+  "version": "2.2.0",
+  "private": false,
+  "description": "VRAXTAL VAULT — self-hosted encrypted personal file vault (documents, photos, video)",
+  "license": "MIT",
+  "author": "fahnovinz",
+  "homepage": "https://github.com/fahnovinz/vraxtal-vault#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fahnovinz/vraxtal-vault.git"
+  },
+  "bugs": {
+    "url": "https://github.com/fahnovinz/vraxtal-vault/issues"
+  },
+  "keywords": [
+    "vault",
+    "self-hosted",
+    "encrypted-storage",
+    "file-manager",
+    "privacy",
+    "cloudflare-tunnel",
+    "vraxtal"
+  ],
+  "scripts": {
+    "start": "node app/server.js",
+    "dev": "node app/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=24.0.0 <25"
+  },
+  "dependencies": {
+    "archiver": "^8.0.0",
+    "bcryptjs": "^2.4.3",
+    "better-sqlite3": "^12.11.1",
+    "compression": "^1.7.5",
+    "express": "^4.21.2",
+    "express-session": "^1.18.1",
+    "multer": "^2.2.0",
+    "sharp": "^0.33.5",
+    "uuid": "^11.0.3"
+  }
+}

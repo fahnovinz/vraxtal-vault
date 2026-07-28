@@ -1,0 +1,6407 @@
+'use strict';
+
+(function () {
+  /** True for fields where selection/paste must still work. */
+  function isEditableTarget(t) {
+    if (!t) return false;
+    const tag = (t.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (t.isContentEditable) return true;
+    if (typeof t.closest === 'function' && t.closest('input, textarea, select, [contenteditable="true"]')) {
+      return true;
+    }
+    return false;
+  }
+
+  // Block long-press "Select all / Copy" + image save menus on all non-editable UI.
+  function blockNativeTextMenu(e) {
+    if (isEditableTarget(e.target)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    return false;
+  }
+  document.addEventListener('contextmenu', blockNativeTextMenu, true);
+  document.addEventListener('selectstart', blockNativeTextMenu, true);
+  document.addEventListener(
+    'dragstart',
+    function (e) {
+      if (isEditableTarget(e.target)) return;
+      e.preventDefault();
+    },
+    true
+  );
+
+  function storageGet(areaName, key, fallback) {
+    try {
+      const area = window[areaName];
+      const value = area && area.getItem(key);
+      return value == null ? fallback : value;
+    } catch (e) {
+      return fallback;
+    }
+  }
+
+  function storageSet(areaName, key, value) {
+    try {
+      const area = window[areaName];
+      if (area) area.setItem(key, value);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function storageRemove(areaName, key) {
+    try {
+      const area = window[areaName];
+      if (area) area.removeItem(key);
+    } catch (e) { /* storage can be disabled */ }
+  }
+
+  const state = {
+    kind: 'all',
+    items: [],
+    query: '',
+    current: null,
+    csrfToken: '',
+    total: 0,
+    offset: 0,
+    limit: 50,
+    sort: storageGet('localStorage', 'vraxtal_sort', 'newest'),
+    pinnedOnly: false,
+    smartFilter: '',
+    hasMore: false,
+    loadingMore: false,
+    loadMoreBlockedUntil: 0,
+    photoPreload: null,
+    listAbort: null,
+    selectMode: false,
+    selected: {},
+    tagFilter: '',
+    allTags: [],
+    loadGen: 0,
+    uploading: false,
+    uploadQueue: [],
+    queueDraining: false,
+    uploadPaused: false,
+    uploadCancelled: false,
+    uploadWaiters: [],
+    activeXhrs: [],
+    activeUploadIds: {},
+    actionItem: null,
+    config: {
+      maxFileSize: 500 * 1024 * 1024,
+      maxChunkSize: 8 * 1024 * 1024,
+      recommendedChunkSize: 8 * 1024 * 1024,
+      directUploadMaxBytes: 32 * 1024 * 1024,
+      maxFilesPerRequest: 100,
+      notesMaxLen: 2000,
+    },
+    // Grid density locked to comfortable (toggle removed from UI)
+    density: 'comfortable',
+    counts: { total: 0, photos: 0, videos: 0, documents: 0, trash: 0 },
+    // Viewer: bump on each open so stale video events never fight the next item
+    viewerSeq: 0,
+    videoCleanup: null,
+    // Auto-logout after idle (default 5 min; server session matches)
+    idleLogoutMs: 5 * 60 * 1000,
+    lastActivityAt: Date.now(),
+    idleTimer: null,
+    runtimeStatus: null,
+    runtimeStorage: null,
+  };
+
+  const $ = (sel, root) => (root || document).querySelector(sel);
+  const $$ = (sel, root) => Array.prototype.slice.call((root || document).querySelectorAll(sel));
+
+  function makeRequestError(message, status, retryAfterMs) {
+    const err = new Error(message || 'Request gagal');
+    err.status = Number(status) || 0;
+    err.retryAfterMs = Math.max(0, Number(retryAfterMs) || 0);
+    return err;
+  }
+
+  function parseRetryAfter(value) {
+    if (!value) return 0;
+    const seconds = Number(value);
+    if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+    const at = Date.parse(value);
+    return Number.isFinite(at) ? Math.max(0, at - Date.now()) : 0;
+  }
+
+  function createTimeoutSignal(ms, externalSignal) {
+    if (externalSignal) return { signal: externalSignal, cancel: function () {} };
+    const timeout = Math.max(1, Number(ms) || 20000);
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+      return { signal: AbortSignal.timeout(timeout), cancel: function () {} };
+    }
+    if (typeof AbortController !== 'undefined') {
+      const controller = new AbortController();
+      const timer = setTimeout(function () { controller.abort(); }, timeout);
+      return {
+        signal: controller.signal,
+        cancel: function () { clearTimeout(timer); },
+      };
+    }
+    return { signal: null, cancel: function () {} };
+  }
+
+  function toast(msg, type) {
+    const el = $('#toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.className = 'toast show' + (type ? ' ' + type : '');
+    clearTimeout(toast._t);
+    toast._t = setTimeout(function () {
+      el.className = 'toast';
+    }, 2500);
+  }
+
+  function api(path, opts) {
+    opts = opts || {};
+    const method = (opts.method || 'GET').toUpperCase();
+    const headers = Object.assign({}, opts.headers || {});
+    if (method !== 'GET' && method !== 'HEAD' && state.csrfToken) {
+      headers['X-CSRF-Token'] = state.csrfToken;
+    }
+    const timed = createTimeoutSignal(opts.timeout || 20000, opts.signal);
+    const init = {
+      method: method,
+      credentials: 'same-origin',
+      headers: headers,
+    };
+    if (timed.signal) init.signal = timed.signal;
+    if (opts.body instanceof FormData) {
+      init.body = opts.body;
+    } else if (opts.body != null) {
+      init.headers['Content-Type'] = 'application/json';
+      init.body = typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body);
+    }
+    return fetch(location.origin + path, init).then(function (res) {
+      timed.cancel();
+      if (res.status === 401) {
+        window.location.replace('/');
+        return Promise.reject(makeRequestError('Unauthorized', 401));
+      }
+      // bulk zip returns binary (don't parse as JSON)
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (ct.indexOf('application/zip') !== -1) {
+        if (!res.ok) {
+          throw makeRequestError('Download gagal', res.status, parseRetryAfter(res.headers.get('retry-after')));
+        }
+        return res.blob().then(function (blob) {
+          return { ok: true, blob: blob };
+        });
+      }
+      return res
+        .json()
+        .catch(function () {
+          return {};
+        })
+        .then(function (data) {
+          if (!res.ok) {
+            const err = makeRequestError(
+              data.error || 'Request gagal',
+              res.status,
+              parseRetryAfter(res.headers.get('retry-after'))
+            );
+            err.data = data;
+            throw err;
+          }
+          if (data.csrfToken) state.csrfToken = data.csrfToken;
+          return data;
+        });
+    }).catch(function (err) {
+      timed.cancel();
+      if (err && err.name === 'AbortError' && !err.status) {
+        throw makeRequestError('Request timeout', 0);
+      }
+      throw err;
+    });
+  }
+
+  function ensureCsrf() {
+    return api('/api/csrf', { timeout: 10000 }).then(function (data) {
+      if (data && data.token) state.csrfToken = data.token;
+      return state.csrfToken;
+    });
+  }
+
+  function markActivity() {
+    state.lastActivityAt = Date.now();
+  }
+
+  function forceLogout(reason) {
+    try {
+      if (state.idleTimer) {
+        clearInterval(state.idleTimer);
+        state.idleTimer = null;
+      }
+    } catch (e) { /* ignore */ }
+    // Best-effort server logout (may already be expired)
+    api('/api/logout', { method: 'POST', timeout: 5000 })
+      .catch(function () {})
+      .then(function () {
+        try {
+          sessionStorage.setItem(
+            'vraxtal_logout_reason',
+            reason || 'Session expired - login again for security.'
+          );
+        } catch (e2) { /* ignore */ }
+        window.location.replace('/');
+      });
+  }
+
+  function idleMs() {
+    return Date.now() - (state.lastActivityAt || 0);
+  }
+
+  function checkIdleLogout() {
+    if (state.uploading) {
+      // Don't kick mid-upload; treat upload as activity
+      markActivity();
+      return;
+    }
+    if (idleMs() >= state.idleLogoutMs) {
+      forceLogout('Logged out after 5 minutes idle.');
+    }
+  }
+
+  function startIdleWatch() {
+    markActivity();
+    const bump = function () {
+      markActivity();
+    };
+    ['pointerdown', 'keydown', 'touchstart', 'click'].forEach(function (ev) {
+      document.addEventListener(ev, bump, { passive: true, capture: true });
+    });
+    // Scroll/mousemove can fire dozens of times per frame. A short throttle keeps
+    // idle tracking accurate without adding work to every rendered scroll frame.
+    let activityTimer = 0;
+    const bumpMotion = function () {
+      if (activityTimer) return;
+      markActivity();
+      activityTimer = window.setTimeout(function () {
+        activityTimer = 0;
+      }, 250);
+    };
+    window.addEventListener('scroll', bumpMotion, { passive: true });
+    document.addEventListener('mousemove', bumpMotion, { passive: true, capture: true });
+    document.addEventListener(
+      'visibilitychange',
+      function () {
+        if (document.visibilityState === 'visible') {
+          checkIdleLogout();
+        }
+      },
+      { passive: true }
+    );
+    window.addEventListener(
+      'focus',
+      function () {
+        checkIdleLogout();
+      },
+      { passive: true }
+    );
+    // Poll every 15s (also covers tab left open in background)
+    if (state.idleTimer) clearInterval(state.idleTimer);
+    state.idleTimer = setInterval(checkIdleLogout, 15000);
+  }
+
+  function formatSize(n) {
+    const v = Number(n);
+    if (!Number.isFinite(v) || v < 0) return '0 B';
+    if (v < 1024) return Math.round(v) + ' B';
+    if (v < 1024 * 1024) return (v / 1024).toFixed(v < 10 * 1024 ? 1 : 0) + ' KB';
+    if (v < 1024 * 1024 * 1024) return (v / (1024 * 1024)).toFixed(v < 10 * 1024 * 1024 ? 1 : 1) + ' MB';
+    return (v / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+  }
+
+  function formatDate(iso) {
+    if (!iso) return '';
+    try {
+      return new Date(iso).toLocaleString('id-ID', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch (e) {
+      return iso;
+    }
+  }
+
+  function escapeHtml(s) {
+    return String(s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function kindLabel(k) {
+    return ({ photo: 'Photo', video: 'Video', document: 'Docs' })[k] || k;
+  }
+
+  function itemMediaKind(item) {
+    if (!item) return null;
+    if (item.mediaKind === 'photo' || item.mediaKind === 'video') return item.mediaKind;
+    if (item.kind === 'photo' || item.kind === 'video') return item.kind;
+    return null;
+  }
+
+  function isPdf(item) {
+    if (!item) return false;
+    const m = (item.mimeType || '').toLowerCase();
+    const n = (item.name || '').toLowerCase();
+    return m === 'application/pdf' || n.endsWith('.pdf');
+  }
+
+  function pickFiles() {
+    const input = $('#fileInput');
+    if (input) input.click();
+  }
+
+  function selectedIds() {
+    return Object.keys(state.selected).filter(function (id) {
+      return state.selected[id];
+    });
+  }
+
+  function updateBulkBar() {
+    const bar = $('#bulkBar');
+    const count = selectedIds().length;
+    const inTrash = state.kind === 'trash';
+    if (!bar) return;
+    // Selection is active whenever any card is selected (long-press multi-select)
+    if (count === 0) {
+      bar.setAttribute('hidden', '');
+      return;
+    }
+    bar.removeAttribute('hidden');
+    const c = $('#bulkCount');
+    if (c) c.textContent = count + ' selected';
+    const dl = $('#bulkDownload');
+    const restore = $('#bulkRestore');
+    const trash = $('#bulkTrash');
+    const purge = $('#bulkPurge');
+    if (dl) dl.hidden = inTrash;
+    if (restore) restore.hidden = !inTrash;
+    if (trash) trash.hidden = inTrash;
+    if (purge) purge.hidden = !inTrash;
+  }
+
+  function setSelectMode(on) {
+    const next = !!on;
+    const was = state.selectMode;
+    state.selectMode = next;
+    if (!next) state.selected = {};
+    document.body.classList.toggle('select-mode', state.selectMode);
+    updateBulkBar();
+    // Full re-render when entering/leaving so checkmarks show/hide
+    if (was !== next) render();
+    else if (!next) render();
+  }
+
+  function ensureSelectMode() {
+    if (state.selectMode) return;
+    state.selectMode = true;
+    document.body.classList.add('select-mode');
+  }
+
+  function toggleSelect(id, opts) {
+    opts = opts || {};
+    if (!id) return;
+    const entering = !state.selectMode;
+    if (state.selected[id]) delete state.selected[id];
+    else {
+      ensureSelectMode();
+      state.selected[id] = true;
+    }
+
+    const count = selectedIds().length;
+    if (count === 0) {
+      setSelectMode(false);
+      return;
+    }
+
+    document.body.classList.add('select-mode');
+    state.selectMode = true;
+    updateBulkBar();
+
+    if (entering || opts.forceRender) {
+      render();
+      return;
+    }
+    // update DOM class without full re-render
+    $$('[data-id="' + id + '"]').forEach(function (el) {
+      if (el.classList.contains('media-card') || el.classList.contains('doc-card')) {
+        el.classList.toggle('is-selected', !!state.selected[id]);
+        const check = el.querySelector('.select-check');
+        if (check) check.classList.toggle('on', !!state.selected[id]);
+      }
+    });
+  }
+
+  /** Long-press a card to start/toggle multi-select (replaces Select mode button). */
+  function selectByLongPress(id) {
+    if (!id) return;
+    const entering = !state.selectMode;
+    if (entering) {
+      state.selectMode = true;
+      state.selected = {};
+      state.selected[id] = true;
+      document.body.classList.add('select-mode');
+      updateBulkBar();
+      render();
+    } else {
+      toggleSelect(id);
+    }
+    try {
+      if (navigator.vibrate) navigator.vibrate(14);
+    } catch (e) { /* ignore */ }
+    // Suppress the synthetic click/open that follows a long-press
+    state._suppressCardOpen = true;
+    clearTimeout(selectByLongPress._t);
+    selectByLongPress._t = setTimeout(function () {
+      state._suppressCardOpen = false;
+    }, 450);
+  }
+
+  // -- Viewer ------------------------------------------------
+
+  function setViewerLoading(on) {
+    const el = $('#viewerLoading');
+    if (!el) return;
+    if (on) el.removeAttribute('hidden');
+    else el.setAttribute('hidden', '');
+  }
+
+  /** True if target is (or sits under) an image/video we never want browser "Save/Download" on. */
+  function isProtectedMediaTarget(t) {
+    if (!t) return false;
+    const tag = t.tagName;
+    if (tag === 'IMG' || tag === 'VIDEO' || tag === 'PICTURE' || tag === 'SOURCE' || tag === 'CANVAS') {
+      return true;
+    }
+    if (typeof t.closest !== 'function') return false;
+    return !!(
+      t.closest('img, video, picture, canvas') ||
+      t.closest('.media-thumb') ||
+      t.closest('.viewer-stage') ||
+      t.closest('#lightboxContent') ||
+      t.closest('.logo-mark') ||
+      t.closest('.seal') ||
+      t.closest('.sidebar-brand')
+    );
+  }
+
+  /** Block browser long-press / right-click save - download only via app button */
+  function guardMediaElement(el) {
+    if (!el || el._vraxtalGuard) return;
+    el._vraxtalGuard = true;
+    el.setAttribute('draggable', 'false');
+    el.setAttribute('oncontextmenu', 'return false');
+    const block = function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      return false;
+    };
+    el.addEventListener('contextmenu', block, true);
+    el.addEventListener('dragstart', block, true);
+  }
+
+  function installMediaDownloadGuards() {
+    if (document.documentElement._vraxtalMediaGuard) return;
+    document.documentElement._vraxtalMediaGuard = true;
+
+    guardMediaElement($('#lightboxImg'));
+    guardMediaElement($('#lightboxVideo'));
+    const stage = $('#viewerStage');
+    if (stage) guardMediaElement(stage);
+
+    // Extra media hardening (early page-level guards already block most callouts).
+    const blockIfMedia = function (e) {
+      if (isProtectedMediaTarget(e.target)) {
+        e.preventDefault();
+        e.stopPropagation();
+        return false;
+      }
+    };
+    document.addEventListener('contextmenu', blockIfMedia, true);
+    document.addEventListener('dragstart', blockIfMedia, true);
+    document.addEventListener('selectstart', blockIfMedia, true);
+    document.addEventListener(
+      'mousedown',
+      function (e) {
+        if (e.button === 2 && !isEditableTarget(e.target)) {
+          e.preventDefault();
+        }
+      },
+      true
+    );
+  }
+
+  /** Abort in-flight video network + drop listeners (critical when swiping mid-play). */
+  function hardResetVideo(vid) {
+    if (!vid) return;
+    if (typeof state.videoCleanup === 'function') {
+      try {
+        state.videoCleanup();
+      } catch (e) { /* ignore */ }
+      state.videoCleanup = null;
+    }
+    try {
+      vid.pause();
+    } catch (e) { /* ignore */ }
+    try {
+      vid.removeAttribute('src');
+      vid.removeAttribute('poster');
+      while (vid.firstChild) vid.removeChild(vid.firstChild);
+      // none = stop browser from keeping old buffer / range requests alive
+      vid.preload = 'none';
+      vid.load();
+    } catch (e) { /* ignore */ }
+  }
+
+  /** Cancel an in-flight hi-res preview preload (fast swiping leaves them running). */
+  function cancelPhotoPreload() {
+    const p = state.photoPreload;
+    state.photoPreload = null;
+    if (!p) return;
+    try {
+      p.onload = null;
+      p.onerror = null;
+      p.src = 'data:,'; // swapping src aborts the pending fetch in modern browsers
+    } catch (e) { /* ignore */ }
+  }
+
+  function hideAllViewers() {
+    const img = $('#lightboxImg');
+    const vid = $('#lightboxVideo');
+    const pdf = $('#lightboxPdf');
+    const doc = $('#lightboxDoc');
+    if (img) {
+      cancelPhotoPreload();
+      img.classList.add('hidden');
+      img.classList.remove('is-blur', 'is-sharp');
+      img.removeAttribute('src'); // release decoded preview bytes
+    }
+    if (vid) {
+      vid.classList.add('hidden');
+      hardResetVideo(vid);
+    }
+    if (pdf) {
+      pdf.classList.add('hidden');
+      pdf.removeAttribute('src');
+    }
+    if (doc) doc.classList.add('hidden');
+  }
+
+  /** Photo + video only (not PDF / other docs) for left-right browse */
+  function mediaPlaylist() {
+    return state.items.filter(function (i) {
+      const mk = itemMediaKind(i);
+      return mk === 'photo' || mk === 'video';
+    });
+  }
+
+  function canBrowseMedia(item) {
+    const mk = itemMediaKind(item);
+    return item && (mk === 'photo' || mk === 'video') && !isPdf(item);
+  }
+
+  function updateLightboxNav(item) {
+    const prev = $('#lightboxPrev');
+    const next = $('#lightboxNext');
+    if (!prev || !next) return;
+    if (!canBrowseMedia(item)) {
+      prev.hidden = true;
+      next.hidden = true;
+      return;
+    }
+    const list = mediaPlaylist();
+    if (list.length < 2) {
+      prev.hidden = true;
+      next.hidden = true;
+      return;
+    }
+    prev.hidden = false;
+    next.hidden = false;
+  }
+
+  function navigateViewer(delta) {
+    if (!state.current || !canBrowseMedia(state.current)) return;
+    const list = mediaPlaylist();
+    if (list.length < 2) return;
+    let idx = -1;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === state.current.id) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx < 0) return;
+    // wrap around
+    const nextIdx = (idx + delta + list.length) % list.length;
+    openViewer(list[nextIdx]);
+  }
+
+  function openViewer(item) {
+    if (!item) return;
+    if (state.selectMode) {
+      toggleSelect(item.id);
+      return;
+    }
+
+    state.current = item;
+    const lb = $('#lightbox');
+    if (!lb) return;
+
+    // Reset any in-progress finger-drag transform on the stage
+    const stage = $('#viewerStage');
+    if (stage) {
+      stage.classList.remove('is-finger-drag', 'is-finger-snap');
+      stage.style.transform = '';
+      stage.style.opacity = '';
+    }
+
+    hideAllViewers();
+    setViewerLoading(true);
+
+    $('#lightboxName').textContent = item.name;
+
+    // Position in media playlist (photo/video only)
+    const infoEl = $('#lightboxInfo');
+    const posEl = $('#lightboxPos');
+    let info =
+      kindLabel(item.kind) +
+      ' . ' +
+      formatSize(item.size) +
+      ' . ' +
+      formatDate(item.createdAt);
+    if (posEl) {
+      posEl.hidden = true;
+      posEl.textContent = '';
+    }
+    if (canBrowseMedia(item)) {
+      const list = mediaPlaylist();
+      let pos = -1;
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].id === item.id) {
+          pos = i;
+          break;
+        }
+      }
+      if (pos >= 0 && list.length > 0) {
+        if (posEl) {
+          posEl.hidden = false;
+          posEl.textContent = pos + 1 + ' / ' + list.length;
+        }
+      }
+    }
+    if (infoEl) infoEl.textContent = info;
+
+    const tagsEl = $('#lightboxTags');
+    if (tagsEl) {
+      const tags = item.tags || [];
+      tagsEl.innerHTML = tags
+        .map(function (t) {
+          return (
+            '<button type="button" class="tag-chip" data-action="filter-tag" data-tag="' +
+            escapeHtml(t) +
+            '">' +
+            escapeHtml(t) +
+            '</button>'
+          );
+        })
+        .join('');
+    }
+    const noteCard = $('#viewerNoteCard');
+    const noteText = $('#viewerNoteText');
+    const note = String(item.notes || '').trim();
+    if (noteCard && noteText) {
+      noteCard.hidden = !note;
+      noteText.textContent = note;
+    }
+    const securitySize = $('#viewerSecuritySize');
+    const securityDate = $('#viewerSecurityDate');
+    const securityStatus = $('#viewerSecurityStatus');
+    if (securitySize) securitySize.textContent = formatSize(item.size);
+    if (securityDate) securityDate.textContent = formatDate(item.createdAt);
+    if (securityStatus) securityStatus.textContent = 'Terenkripsi di VPS';
+    const tagRow = $('#tagEditRow');
+    if (tagRow) tagRow.hidden = true;
+    const tagInput = $('#tagInput');
+    if (tagInput) tagInput.value = (item.tags || []).join(', ');
+
+    const delBtn = $('#lightboxDelete');
+    const actionsBtn = $('#lightboxActionsBtn');
+    if (actionsBtn) actionsBtn.hidden = false;
+    if (delBtn) {
+      delBtn.textContent = state.kind === 'trash' ? 'Delete forever' : 'Trash';
+    }
+
+    updateLightboxNav(item);
+
+    const viewKind = itemMediaKind(item) || item.kind;
+    if (viewKind === 'photo') {
+      const img = $('#lightboxImg');
+      guardMediaElement(img);
+      img.setAttribute('draggable', 'false');
+      const thumbUrl = '/api/files/' + item.id + '/thumb';
+      const previewUrl = '/api/files/' + item.id + '/preview';
+      img.classList.remove('hidden');
+      img.classList.add('is-blur');
+      img.src = thumbUrl;
+      cancelPhotoPreload();
+      const hi = new Image();
+      state.photoPreload = hi;
+      hi.decoding = 'async';
+      hi.onload = function () {
+        if (!state.current || state.current.id !== item.id) return;
+        img.src = previewUrl;
+        img.classList.remove('is-blur');
+        img.classList.add('is-sharp');
+        setViewerLoading(false);
+      };
+      hi.onerror = function () {
+        if (!state.current || state.current.id !== item.id) return;
+        img.src = '/api/files/' + item.id + '/view';
+        img.classList.remove('is-blur');
+        img.classList.add('is-sharp');
+        setViewerLoading(false);
+      };
+      hi.src = previewUrl;
+    } else if (viewKind === 'video') {
+      let vid = $('#lightboxVideo');
+      const seq = ++state.viewerSeq;
+      // Swap in a fresh element on every open: pausing a playing video then
+      // immediately re-loading the SAME <video> (abort + load in one task)
+      // can wedge the mobile media pipeline — the element then refuses to
+      // play anything until a page refresh. A clean clone avoids it.
+      if (vid && vid.parentNode) {
+        const fresh = vid.cloneNode(false);
+        vid.parentNode.replaceChild(fresh, vid);
+        vid = fresh;
+      }
+      guardMediaElement(vid);
+      vid.setAttribute('draggable', 'false');
+      try {
+        vid.setAttribute('controlsList', 'nodownload noremoteplayback');
+        vid.disablePictureInPicture = true;
+        vid.playsInline = true;
+      } catch (e) { /* ignore */ }
+      // Force stage-sized box immediately (CSS width/height 100% + object-fit).
+      // Without this, mobile browsers shrink <video> to poster thumb (~280px)
+      // until play → "tiny before play / big after play" bug.
+      vid.style.width = '100%';
+      vid.style.height = '100%';
+      vid.style.maxWidth = '100%';
+      vid.style.maxHeight = '100%';
+      vid.style.objectFit = 'contain';
+      vid.style.background = '#000';
+      vid.classList.remove('hidden');
+      // Poster = grid thumb (instant). metadata only until user hits play —
+      // preload=auto was saturating CF tunnel + media rate limit when swiping.
+      try {
+        vid.poster = '/api/files/' + item.id + '/thumb';
+      } catch (e) { /* ignore */ }
+      // metadata until play — avoids saturating tunnel when swiping;
+      // once user hits play, bump preload=auto for deeper buffer (less stutter)
+      vid.preload = 'metadata';
+
+      const cleanup = function () {
+        vid.removeEventListener('loadedmetadata', onReady);
+        vid.removeEventListener('loadeddata', onReady);
+        vid.removeEventListener('canplay', onReady);
+        vid.removeEventListener('error', onErr);
+        vid.removeEventListener('play', onPlayBoost);
+        if (state.videoCleanup === cleanup) state.videoCleanup = null;
+      };
+      const onPlayBoost = function () {
+        if (seq !== state.viewerSeq) return;
+        try {
+          vid.preload = 'auto';
+        } catch (e) { /* ignore */ }
+      };
+      const onReady = function () {
+        if (seq !== state.viewerSeq) return;
+        // Keep full-stage sizing after metadata (some browsers reset layout)
+        vid.style.width = '100%';
+        vid.style.height = '100%';
+        vid.style.objectFit = 'contain';
+        setViewerLoading(false);
+        // keep play listener for buffer boost; drop load listeners only
+        vid.removeEventListener('loadedmetadata', onReady);
+        vid.removeEventListener('loadeddata', onReady);
+        vid.removeEventListener('canplay', onReady);
+        vid.removeEventListener('error', onErr);
+      };
+      const onErr = function () {
+        if (seq !== state.viewerSeq) return;
+        setViewerLoading(false);
+        toast('Gagal memuat video');
+        cleanup();
+      };
+      state.videoCleanup = cleanup;
+      vid.addEventListener('loadedmetadata', onReady);
+      vid.addEventListener('loadeddata', onReady);
+      vid.addEventListener('canplay', onReady);
+      vid.addEventListener('error', onErr);
+      vid.addEventListener('play', onPlayBoost);
+      vid.src = '/api/files/' + item.id + '/view';
+      try {
+        vid.load();
+      } catch (e) { /* ignore */ }
+      // Poster paints immediately — don't leave spinner over a ready-looking frame
+      setViewerLoading(false);
+      setTimeout(function () {
+        if (seq === state.viewerSeq && state.current && state.current.id === item.id) {
+          setViewerLoading(false);
+        }
+      }, 8000);
+    } else if (isPdf(item)) {
+      const pdf = $('#lightboxPdf');
+      pdf.classList.remove('hidden');
+      pdf.src = '/api/files/' + item.id + '/view#toolbar=1';
+      setViewerLoading(false);
+    } else {
+      // other documents - offer download
+      const doc = $('#lightboxDoc');
+      if (doc) doc.classList.remove('hidden');
+      setViewerLoading(false);
+    }
+
+    lb.classList.add('is-open');
+    lb.setAttribute('aria-hidden', 'false');
+    document.body.style.overflow = 'hidden';
+  }
+
+  function closeViewer() {
+    const lb = $('#lightbox');
+    if (!lb) return;
+    hideAllViewers();
+    setViewerLoading(false);
+    const prev = $('#lightboxPrev');
+    const next = $('#lightboxNext');
+    if (prev) prev.hidden = true;
+    if (next) next.hidden = true;
+    lb.classList.remove('is-open');
+    lb.setAttribute('aria-hidden', 'true');
+    document.body.style.overflow = '';
+    state.current = null;
+  }
+
+  // -- Load / render -----------------------------------------
+
+  const auxRequests = { storage: null, tags: null, status: null };
+
+  function updateServerCenter() {
+    const status = state.runtimeStatus || {};
+    const storage = state.runtimeStorage || {};
+    const hasStatus = Boolean(state.runtimeStatus);
+    const disk = storage.disk || {};
+    const vault = storage.vault || {};
+    const encryptionEl = $('#serverEncryptionStatus');
+    const backupEl = $('#serverBackupStatus');
+    const backupDetail = $('#serverBackupDetail');
+    const storageText = $('#serverStorageText');
+    const storageFree = $('#serverStorageFree');
+    const vaultUsed = $('#serverVaultUsed');
+    const storageFill = $('#serverStorageFill');
+    const mainStorageFill = $('#mainStorageFill');
+    const mainStorageCaption = $('#mainStorageCaption');
+    const mainStoragePct = $('#mainStoragePct');
+    const mainVaultBytes = $('#mainVaultBytes');
+
+    if (encryptionEl) {
+      encryptionEl.textContent = !hasStatus
+        ? 'Memeriksa...'
+        : status.encryptionUnlocked
+        ? 'AES-256-GCM aktif'
+        : status.encryptionAtRest
+          ? 'Terenkripsi, terkunci'
+          : 'Tidak tersedia';
+    }
+    if (backupEl) {
+      backupEl.textContent = !hasStatus ? 'Memeriksa...' : status.backupWarning ? 'Perlu perhatian' : 'Sehat';
+    }
+    if (backupDetail) {
+      backupDetail.textContent = !hasStatus
+        ? 'Menunggu status server'
+        : status.lastBackupAt
+        ? 'Terakhir ' + Math.round(Number(status.backupAgeHours) || 0) + ' jam lalu'
+        : 'Belum ada backup terdeteksi';
+    }
+    const used = Number(disk.used) || 0;
+    const total = Number(disk.total) || 0;
+    const free = Number(disk.free) || 0;
+    const usedPct = Math.max(0, Math.min(100, Number(disk.usedPct) || 0));
+    if (storageText) storageText.textContent = total ? usedPct + '% terpakai' : 'Belum tersedia';
+    if (storageFree) storageFree.textContent = total ? formatSize(free) + ' bebas dari ' + formatSize(total) : '-';
+    if (vaultUsed) vaultUsed.textContent = vault.total != null ? 'Vault ' + formatSize(Number(vault.total) || 0) : '-';
+    if (storageFill) storageFill.style.width = usedPct + '%';
+    if (mainStorageFill) mainStorageFill.style.width = usedPct + '%';
+    if (mainStoragePct) mainStoragePct.textContent = total ? usedPct + '%' : '0%';
+    if (mainStorageCaption) {
+      mainStorageCaption.textContent = total
+        ? formatSize(used) + ' dari ' + formatSize(total) + ' terpakai'
+        : 'Storage belum tersedia';
+    }
+    if (mainVaultBytes) {
+      mainVaultBytes.textContent = vault.total != null
+        ? 'Vault ' + formatSize(Number(vault.total) || 0)
+        : 'Vault -';
+    }
+  }
+
+  function renderStorageManager(data) {
+    const byKindEl = $('#storageByKind');
+    const topEl = $('#storageTopFiles');
+    const byKind = Array.isArray(data && data.byKind) ? data.byKind : [];
+    const topFiles = Array.isArray(data && data.topFiles) ? data.topFiles : [];
+    if (byKindEl) {
+      byKindEl.innerHTML = byKind.length
+        ? byKind
+            .map(function (row) {
+              return (
+                '<div class="storage-kind-row"><span>' +
+                escapeHtml(kindLabel(row.kind)) +
+                ' (' +
+                (Number(row.count) || 0) +
+                ')</span><span>' +
+                formatSize(Number(row.bytes) || 0) +
+                '</span></div>'
+              );
+            })
+            .join('')
+        : '<div class="storage-kind-row"><span>No file breakdown</span></div>';
+    }
+    if (topEl) {
+      topEl.innerHTML = topFiles.length
+        ? '<p class="sidebar-section-label">Largest files</p>' +
+          topFiles
+            .map(function (file) {
+              return (
+                '<button type="button" class="storage-file-row" data-action="search-file" data-name="' +
+                escapeHtml(file.name) +
+                '"><span class="name">' +
+                escapeHtml(file.name) +
+                '</span><span>' +
+                formatSize(Number(file.size) || 0) +
+                '</span></button>'
+              );
+            })
+            .join('')
+        : '';
+    }
+  }
+
+  function loadStorage(force) {
+    if (auxRequests.storage && !force) return auxRequests.storage;
+    const request = api('/api/storage', { timeout: 10000 })
+      .then(function (data) {
+        state.runtimeStorage = data && data.ok ? data : null;
+        updateServerCenter();
+        const text = $('#storageText');
+        const pctEl = $('#storagePct');
+        const fill = $('#storageFill');
+        const fillVault = $('#storageFillVault');
+        const vaultEl = $('#storageVault');
+        const alertEl = $('#storageAlert');
+        if (!data || !data.ok) {
+          if (text) text.textContent = 'Storage unavailable';
+          if (vaultEl) vaultEl.textContent = '-';
+          if (pctEl) pctEl.textContent = '-';
+          return;
+        }
+        renderStorageManager(data);
+        const free = Number(data.free || (data.disk && data.disk.free) || 0);
+        const total = Number(data.total || (data.disk && data.disk.total) || 0);
+        const used = Number((data.disk && data.disk.used) || Math.max(0, total - free));
+        let usedPct =
+          data.disk && data.disk.usedPct != null
+            ? Number(data.disk.usedPct)
+            : total > 0
+              ? Math.round((used / total) * 1000) / 10
+              : 0;
+        let freePct =
+          data.disk && data.disk.freePct != null
+            ? Number(data.disk.freePct)
+            : total > 0
+              ? Math.round((free / total) * 1000) / 10
+              : 0;
+        // Guard: bar must match free + used ≈ total
+        if (total > 0 && Math.abs(usedPct + freePct - 100) > 1.5) {
+          usedPct = Math.round((used / total) * 1000) / 10;
+          freePct = Math.round((free / total) * 1000) / 10;
+        }
+        const vaultMeta = data.vault || {};
+        const vaultUsed = Number(
+          vaultMeta.total != null ? vaultMeta.total : data.vaultUsed || 0
+        );
+        const vaultSharePct =
+          vaultMeta.sharePct != null
+            ? Number(vaultMeta.sharePct)
+            : total > 0
+              ? Math.min(100, Math.round((vaultUsed / total) * 1000) / 10)
+              : 0;
+
+        // Compact sidebar lines (panjang = kepotong di grid overflow:hidden)
+        // Angka tetap akurat (usable capacity / on-disk vault); detail di title tooltip
+        if (text) {
+          text.innerHTML =
+            '<span class="storage-em">' +
+            formatSize(free) +
+            '</span> free dari ' +
+            formatSize(total);
+          text.title =
+            'Disk: ' +
+            formatSize(used) +
+            ' used / ' +
+            formatSize(total) +
+            ' · ' +
+            usedPct +
+            '% used · ' +
+            freePct +
+            '% free';
+        }
+        if (pctEl) pctEl.textContent = usedPct + '% used';
+        if (fill) {
+          fill.style.width = Math.min(100, usedPct) + '%';
+          fill.classList.remove('is-warn', 'is-crit');
+          if (usedPct >= 90) fill.classList.add('is-crit');
+          else if (usedPct >= 75) fill.classList.add('is-warn');
+        }
+        if (vaultEl) {
+          vaultEl.innerHTML =
+            '<span class="storage-em">' +
+            formatSize(vaultUsed) +
+            '</span> terpakai' +
+            (total > 0 ? ' · ' + vaultSharePct + '% disk' : '');
+          const tip = [];
+          if (vaultMeta.files != null) tip.push('Files ' + formatSize(vaultMeta.files));
+          if (vaultMeta.thumbs > 0) tip.push('Thumbs ' + formatSize(vaultMeta.thumbs));
+          if (vaultMeta.staging > 0) tip.push('Staging ' + formatSize(vaultMeta.staging));
+          if (vaultMeta.db > 0) tip.push('DB ' + formatSize(vaultMeta.db));
+          if (vaultMeta.plain != null) tip.push('Logical ' + formatSize(vaultMeta.plain));
+          vaultEl.title = tip.length
+            ? 'Vault on disk · ' + tip.join(' · ')
+            : 'Vault on-disk usage';
+        }
+        if (fillVault) {
+          fillVault.style.width = Math.min(100, vaultSharePct) + '%';
+        }
+
+        if (alertEl) {
+          if (usedPct >= 90 || freePct <= 8) {
+            alertEl.hidden = false;
+            alertEl.className = 'storage-alert';
+            alertEl.textContent =
+              'Disk almost full (' + freePct + '% free). Purge trash or free space.';
+          } else if (usedPct >= 75 || freePct <= 15) {
+            alertEl.hidden = false;
+            alertEl.className = 'storage-alert is-warn';
+            alertEl.textContent = usedPct + '% used · ' + freePct + '% free left.';
+          } else {
+            alertEl.hidden = true;
+          }
+        }
+      })
+      .catch(function () {
+        const text = $('#storageText');
+        if (text) text.textContent = 'Storage unavailable';
+        const vaultEl = $('#storageVault');
+        if (vaultEl) vaultEl.textContent = '-';
+      })
+      .then(function (value) {
+        if (auxRequests.storage === request) auxRequests.storage = null;
+        return value;
+      });
+    auxRequests.storage = request;
+    return request;
+  }
+
+  function isAbortErr(err) {
+    return Boolean(err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'));
+  }
+
+  function fileListPath(kind, offset) {
+    const params = new URLSearchParams();
+    if (kind && kind !== 'all') params.set('kind', kind);
+    if (state.query) params.set('q', state.query);
+    if (state.pinnedOnly) params.set('pinned', '1');
+    if (state.tagFilter) params.set('tag', state.tagFilter);
+    params.set('limit', String(state.limit));
+    params.set('offset', String(offset || 0));
+    params.set('sort', state.sort || 'newest');
+    return '/api/files?' + params.toString();
+  }
+
+  function loadFiles(append) {
+    const gen = ++state.loadGen;
+    if (!append) {
+      invalidateKindPaneCache();
+      state.offset = 0;
+      state.items = [];
+      // A newer non-append load supersedes any in-flight one — cancel its
+      // network too, not just its response (gen-guard alone still costs the VPS).
+      if (state.listAbort) {
+        try { state.listAbort.abort(); } catch (e) { /* ignore */ }
+      }
+      state.listAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    }
+    const listOpts = !append && state.listAbort ? { signal: state.listAbort.signal } : undefined;
+    const requestOffset = state.offset;
+
+    // Fetch both adjacent kinds beside the active request. By the time the user
+    // starts dragging, the next/previous page is normally already painted.
+    if (!append && state.kind !== 'trash') updateLibraryPeeks();
+
+    if (state.kind === 'trash') {
+      const params = new URLSearchParams();
+      params.set('limit', String(state.limit));
+      params.set('offset', String(requestOffset));
+      return api('/api/trash?' + params.toString(), listOpts).then(function (data) {
+        if (gen !== state.loadGen) return; // stale response
+        const rawItems = data.items || [];
+        const known = {};
+        if (append) state.items.forEach(function (item) { known[item.id] = true; });
+        const items = append
+          ? rawItems.filter(function (item) { return item && !known[item.id]; })
+          : rawItems;
+        if (append) state.items = state.items.concat(items);
+        else state.items = items;
+        state.total = data.total != null ? data.total : state.items.length;
+        state.offset = requestOffset + rawItems.length;
+        state.hasMore = state.offset < state.total && rawItems.length > 0;
+        updateMeta();
+        render(append, items);
+        const tb = $('#trashBar');
+        if (tb) {
+          if (state.total > 0) tb.removeAttribute('hidden');
+          else tb.setAttribute('hidden', '');
+        }
+      }).catch(function (err) {
+        if (isAbortErr(err)) return; // superseded by a newer list request
+        throw err;
+      });
+    }
+
+    const tb = $('#trashBar');
+    if (tb) tb.setAttribute('hidden', '');
+
+    return api(fileListPath(state.kind, requestOffset), listOpts).then(function (data) {
+      if (gen !== state.loadGen) return; // stale response (tab/search race)
+      const rawItems = data.items || [];
+      const known = {};
+      if (append) state.items.forEach(function (item) { known[item.id] = true; });
+      const items = append
+        ? rawItems.filter(function (item) { return item && !known[item.id]; })
+        : rawItems;
+      if (append) state.items = state.items.concat(items);
+      else state.items = items;
+      state.total = data.total != null ? data.total : state.items.length;
+      state.offset = requestOffset + rawItems.length;
+      state.hasMore = state.offset < state.total && rawItems.length > 0;
+      if (!append) {
+        const key = kindPaneKey(state.kind);
+        kindPaneCache[key] = {
+          key: key,
+          items: state.items.slice(),
+          total: state.total,
+          promise: null,
+        };
+      }
+      updateMeta();
+      render(append, items);
+    }).catch(function (err) {
+      if (isAbortErr(err)) return; // superseded by a newer list request
+      throw err;
+    });
+  }
+
+  function loadTagCloud(force) {
+    if (auxRequests.tags && !force) return auxRequests.tags;
+    const request = api('/api/tags', { timeout: 10000 })
+      .then(function (data) {
+        state.allTags = data.tags || [];
+        renderTagFilter();
+      })
+      .catch(function () {
+        /* optional */
+      })
+      .then(function (value) {
+        if (auxRequests.tags === request) auxRequests.tags = null;
+        return value;
+      });
+    auxRequests.tags = request;
+    return request;
+  }
+
+  function renderTagFilter() {
+    let bar = $('#tagFilterBar');
+    if (!bar) {
+      const toolbar = $('.toolbar');
+      if (!toolbar || !toolbar.parentNode) return;
+      bar = document.createElement('div');
+      bar.id = 'tagFilterBar';
+      bar.className = 'tag-filter-bar';
+      toolbar.parentNode.insertBefore(bar, toolbar.nextSibling);
+    }
+    if (state.kind === 'trash' || !state.allTags.length) {
+      bar.hidden = true;
+      bar.innerHTML = '';
+      return;
+    }
+    bar.hidden = false;
+    const chips = state.allTags
+      .slice(0, 24)
+      .map(function (t) {
+        const active = state.tagFilter === t.tag ? ' is-active' : '';
+        return (
+          '<button type="button" class="tag-chip' +
+          active +
+          '" data-action="filter-tag" data-tag="' +
+          escapeHtml(t.tag) +
+          '">' +
+          escapeHtml(t.tag) +
+          ' . ' +
+          t.count +
+          '</button>'
+        );
+      })
+      .join('');
+    const clear =
+      state.tagFilter
+        ? '<button type="button" class="tag-chip is-active" data-action="clear-tag">x ' +
+          escapeHtml(state.tagFilter) +
+          '</button>'
+        : '';
+    bar.innerHTML = clear + chips;
+  }
+
+  function setTagFilter(tag) {
+    state.tagFilter = tag || '';
+    renderTagFilter();
+    loadFiles().catch(function (e) {
+      toast(e.message);
+    });
+  }
+
+  function syncSearchUi() {
+    const input = $('#searchInput');
+    const clear = $('#searchClear');
+    if (input && input.value !== state.query) input.value = state.query;
+    if (clear) clear.hidden = !state.query;
+  }
+
+  function searchFiles(query) {
+    state.query = String(query || '').trim().slice(0, 160);
+    if (state.kind === 'trash' && state.query) state.kind = 'all';
+    syncKindUi();
+    syncSearchUi();
+    return loadFiles().catch(function (err) {
+      if (err && err.name !== 'AbortError') toast(err.message);
+    });
+  }
+
+  function syncSmartUi() {
+    $$('.smart-chip').forEach(function (btn) {
+      const value = btn.getAttribute('data-smart');
+      const active = value === 'pinned' ? state.pinnedOnly : state.smartFilter === value;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    const bottomAll = $('[data-bottom-kind="all"]');
+    if (bottomAll) bottomAll.classList.toggle('is-active', state.kind === 'all' && !state.pinnedOnly);
+  }
+
+  function setSmartFilter(value) {
+    if (state.kind === 'trash') state.kind = 'all';
+    if (value === 'pinned') {
+      state.pinnedOnly = !state.pinnedOnly;
+    } else if (value === 'recent' || value === 'largest') {
+      state.smartFilter = state.smartFilter === value ? '' : value;
+      if (state.smartFilter === 'recent') state.sort = 'newest';
+      if (state.smartFilter === 'largest') state.sort = 'largest';
+      syncSortUi();
+    }
+    syncKindUi();
+    syncSmartUi();
+    loadFiles().catch(function (err) { toast(err.message); });
+  }
+
+  function tagsHtml(tags) {
+    if (!tags || !tags.length) return '';
+    return (
+      '<div class="card-tags">' +
+      tags
+        .slice(0, 4)
+        .map(function (t) {
+          return '<span class="tag-chip">' + escapeHtml(t) + '</span>';
+        })
+        .join('') +
+      (tags.length > 4 ? '<span class="tag-chip">+' + (tags.length - 4) + '</span>' : '') +
+      '</div>'
+    );
+  }
+
+  function loadMore() {
+    if (!state.hasMore || state.loadingMore) return Promise.resolve();
+    // After a failure, cool down instead of hammering the API on every scroll tick
+    if (state.loadMoreBlockedUntil && Date.now() < state.loadMoreBlockedUntil) {
+      return Promise.resolve();
+    }
+    state.loadingMore = true;
+    return loadFiles(true)
+      .catch(function (err) {
+        if (!isAbortErr(err)) {
+          state.loadMoreBlockedUntil = Date.now() + 15000;
+          toast(err.message);
+        }
+      })
+      .then(function () {
+        state.loadingMore = false;
+      });
+  }
+
+  function updateMeta() {
+    const n = state.total != null ? state.total : state.items.length;
+    const map = {
+      all: n === 1 ? '1 FILE' : n + ' FILES',
+      document: n === 1 ? '1 DOC' : n + ' DOCS',
+      photo: n === 1 ? '1 PHOTO' : n + ' PHOTOS',
+      video: n === 1 ? '1 VIDEO' : n + ' VIDEOS',
+      trash: n === 1 ? '1 IN TRASH' : n + ' IN TRASH',
+    };
+    let t = map[state.kind] || n + ' FILES';
+    if (state.query) t += ' . search: ' + state.query;
+    if (state.pinnedOnly) t += ' . pinned';
+    if (state.items.length < n) t += ' . showing ' + state.items.length;
+    const el = $('#metaCount');
+    if (el) el.textContent = t;
+    const top = $('#metaCountTop');
+    if (top) top.textContent = t;
+    const libraryCount = $('#libraryCount');
+    if (libraryCount) libraryCount.textContent = n + ' item';
+    const libraryTitle = $('#libraryTitle');
+    if (libraryTitle) {
+      const titles = {
+        all: state.pinnedOnly ? 'Berkas Favorit' : 'Semua Berkas',
+        photo: 'Foto Terenkripsi',
+        video: 'Video Terenkripsi',
+        document: 'Dokumen Terenkripsi',
+        trash: 'Sampah',
+      };
+      libraryTitle.textContent = titles[state.kind] || 'Semua Berkas';
+    }
+  }
+
+  const SIDEBAR_PREF_KEY = 'vraxtal_sidebar_desk_v3';
+
+  function isDesktopSidebar() {
+    return window.matchMedia && window.matchMedia('(min-width: 900px)').matches;
+  }
+
+  /**
+   * Left-edge strip for swipe-to-open sidebar (mobile).
+   * Finger-follow drag starts here; mid-screen horizontal is for kind switch.
+   * Skips the OS back-gesture band at the far left.
+   */
+  function getSidebarOpenZoneX() {
+    const w = window.innerWidth || 360;
+    // ~10–18px: leave for system edge-back
+    const min = Math.max(10, Math.min(18, Math.round(w * 0.03)));
+    // ~72–110px: open-zone (slightly wider now that drag follows the finger)
+    const max = Math.max(72, Math.min(110, Math.round(w * 0.22)));
+    return { min: min, max: max };
+  }
+
+  function isInSidebarOpenZoneX(x) {
+    const z = getSidebarOpenZoneX();
+    return x > z.min && x <= z.max;
+  }
+
+  function prefersReducedMotion() {
+    try {
+      return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function clampNum(n, a, b) {
+    return Math.max(a, Math.min(b, n));
+  }
+
+  function sidebarPixelWidth() {
+    const sb = $('#sidebar');
+    if (sb && sb.offsetWidth) return sb.offsetWidth;
+    return Math.min(288, Math.round((window.innerWidth || 360) * 0.86));
+  }
+
+  function saveSidebarPref(open) {
+    if (!isDesktopSidebar()) return;
+    try {
+      localStorage.setItem(SIDEBAR_PREF_KEY, open ? 'open' : 'closed');
+    } catch (e) { /* ignore */ }
+  }
+
+  function readSidebarPref() {
+    try {
+      const v = localStorage.getItem(SIDEBAR_PREF_KEY);
+      if (v === 'closed') return false;
+      if (v === 'open') return true;
+    } catch (e) { /* ignore */ }
+    return false; // default desktop: closed
+  }
+
+  function openSidebar() {
+    const sb = $('#sidebar');
+    const bd = $('#sidebarBackdrop');
+    const toggle = $('#sidebarToggle');
+    if (!sb) return;
+    sb.classList.add('is-open');
+    document.body.classList.add('sidebar-open');
+    if (isDesktopSidebar()) {
+      document.body.classList.add('sidebar-desk-open');
+      if (bd) {
+        bd.setAttribute('hidden', '');
+        bd.setAttribute('aria-hidden', 'true');
+      }
+      saveSidebarPref(true);
+    } else {
+      document.body.classList.remove('sidebar-desk-open');
+      if (bd) {
+        bd.removeAttribute('hidden');
+        bd.setAttribute('aria-hidden', 'false');
+      }
+    }
+    if (toggle) {
+      toggle.setAttribute('aria-expanded', 'true');
+      toggle.setAttribute('aria-label', 'Hide sidebar');
+      toggle.setAttribute('title', 'Hide sidebar');
+    }
+  }
+
+  function closeSidebar() {
+    const sb = $('#sidebar');
+    const bd = $('#sidebarBackdrop');
+    const toggle = $('#sidebarToggle');
+    if (!sb) return;
+    sb.classList.remove('is-open');
+    document.body.classList.remove('sidebar-open');
+    document.body.classList.remove('sidebar-desk-open');
+    if (bd) {
+      bd.setAttribute('hidden', '');
+      bd.setAttribute('aria-hidden', 'true');
+    }
+    if (isDesktopSidebar()) saveSidebarPref(false);
+    if (toggle) {
+      toggle.setAttribute('aria-expanded', 'false');
+      toggle.setAttribute('aria-label', 'Show sidebar');
+      toggle.setAttribute('title', 'Show sidebar');
+    }
+  }
+
+  function toggleSidebar() {
+    const sb = $('#sidebar');
+    if (!sb) return;
+    if (sb.classList.contains('is-open')) closeSidebar();
+    else openSidebar();
+  }
+
+  function applySidebarForViewport() {
+    if (isDesktopSidebar()) {
+      if (readSidebarPref()) openSidebar();
+      else closeSidebar();
+    } else {
+      // mobile: always start closed
+      closeSidebar();
+    }
+  }
+
+  /** Error state when a kind switch fails — avoids a stuck "LOADING…" skeleton. */
+  function renderLoadError(err) {
+    const grid = $('#mediaGrid');
+    const list = $('#docList');
+    const html =
+      '<div class="empty-state">' +
+      '<h2>GAGAL MEMUAT</h2>' +
+      '<p>' + escapeHtml((err && err.message) || 'Network error') + '</p>' +
+      '<button type="button" class="btn-primary" data-action="retry-load">Coba lagi</button>' +
+      '</div>';
+    if (grid && !grid.classList.contains('hidden')) {
+      grid.innerHTML = html;
+    } else if (list) {
+      list.classList.remove('hidden');
+      list.innerHTML = html;
+    }
+  }
+
+  function emptyHtml() {
+    const titles = {
+      all: 'VAULT EMPTY',
+      document: 'NO DOCUMENTS',
+      photo: 'NO PHOTOS',
+      video: 'NO VIDEOS',
+      trash: 'TRASH EMPTY',
+    };
+    const descs = {
+      all: 'Upload documents, photos, or videos to secure storage.',
+      document: 'PDF, Word, Excel, PPT, ZIP, and text files.',
+      photo: 'JPG, PNG, WebP, HEIC, and other image formats.',
+      video: 'MP4, MOV, WebM, MKV, and other video formats.',
+      trash: 'Deleted files appear here for 30 days before permanent purge.',
+    };
+    const uploadBtn =
+      state.kind === 'trash'
+        ? ''
+        : '<button type="button" class="btn-primary" data-action="upload">Upload</button>';
+    if (state.query || state.pinnedOnly || state.tagFilter) {
+      return (
+        '<div class="empty-state">' +
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2">' +
+        '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>' +
+        '<h2>NO MATCHES</h2>' +
+        '<p>Try another search or clear active filters.</p>' +
+        '<button type="button" class="btn-primary" data-action="clear-filters">Clear filters</button>' +
+        '</div>'
+      );
+    }
+    return (
+      '<div class="empty-state">' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2">' +
+      '<rect x="3" y="11" width="18" height="11" rx="2"/>' +
+      '<path d="M7 11V7a5 5 0 0110 0v4"/>' +
+      '</svg>' +
+      '<h2>' +
+      titles[state.kind] +
+      '</h2>' +
+      '<p>' +
+      descs[state.kind] +
+      '</p>' +
+      uploadBtn +
+      '</div>'
+    );
+  }
+
+  function iconDoc() {
+    return (
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">' +
+      '<path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/>' +
+      '<path d="M14 2v6h6"/></svg>'
+    );
+  }
+
+  function iconVideo() {
+    return (
+      '<svg class="kind-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">' +
+      '<rect x="2" y="5" width="15" height="14" rx="2"/>' +
+      '<path d="M17 10l5-3v10l-5-3"/></svg>'
+    );
+  }
+
+  /** Compact vertical ellipsis for card/doc action menus */
+  function iconMore() {
+    return (
+      '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false">' +
+      '<circle cx="12" cy="5" r="1.65" fill="currentColor"/>' +
+      '<circle cx="12" cy="12" r="1.65" fill="currentColor"/>' +
+      '<circle cx="12" cy="19" r="1.65" fill="currentColor"/>' +
+      '</svg>'
+    );
+  }
+
+  /** Map-pin for pinned files (not a star) — reads clearly at ~12px */
+  function iconPin() {
+    return (
+      '<svg class="pin-icon" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" focusable="false">' +
+      '<path fill="currentColor" d="M12 2.2c-3.7 0-6.7 3-6.7 6.7 0 4.7 5.4 11.4 6.2 12.4a.7.7 0 0 0 1.1 0c.8-1 6.1-7.7 6.1-12.4 0-3.7-3-6.7-6.7-6.7zm0 9.2a2.6 2.6 0 1 1 0-5.2 2.6 2.6 0 0 1 0 5.2z"/>' +
+      '</svg>'
+    );
+  }
+
+  function iconFavorite(filled) {
+    return (
+      '<svg viewBox="0 0 24 24" ' +
+      (filled ? 'fill="currentColor"' : 'fill="none"') +
+      ' stroke="currentColor" stroke-width="1.8" aria-hidden="true" focusable="false">' +
+      '<path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z"/></svg>'
+    );
+  }
+
+  function favoriteButtonHtml(item) {
+    return (
+      '<button type="button" class="card-favorite-btn' +
+      (item.pinned ? ' is-active' : '') +
+      '" data-action="pin" data-id="' +
+      item.id +
+      '" aria-label="' +
+      (item.pinned ? 'Hapus dari favorit' : 'Tambah ke favorit') +
+      '" title="' +
+      (item.pinned ? 'Hapus dari favorit' : 'Tambah ke favorit') +
+      '">' +
+      iconFavorite(Boolean(item.pinned)) +
+      '</button>'
+    );
+  }
+
+  function pinBadgeHtml() {
+    return (
+      '<span class="pin-badge" title="Pinned" aria-label="Pinned">' +
+      iconPin() +
+      '</span>'
+    );
+  }
+
+  function encryptionBadgeHtml() {
+    return (
+      '<span class="encrypt-badge" title="Isi file terenkripsi di server">' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 018 0v3"/></svg>' +
+      'AES-256</span>'
+    );
+  }
+
+  function checkHtml(id) {
+    if (!state.selectMode) return '';
+    return (
+      '<span class="select-check' +
+      (state.selected[id] ? ' on' : '') +
+      '" aria-hidden="true"></span>'
+    );
+  }
+
+  function appendRenderedItems(items) {
+    if (!items || !items.length) return;
+    const grid = $('#mediaGrid');
+    const list = $('#docList');
+    if (!grid || !list) return;
+    const media = items.filter(function (item) {
+      return item.kind === 'photo' || item.kind === 'video';
+    });
+    const docs = items.filter(function (item) { return item.kind === 'document'; });
+    const emptyGrid = grid.querySelector('.empty-state');
+    const emptyList = list.querySelector('.empty-state');
+    if (emptyGrid) emptyGrid.remove();
+    if (emptyList) emptyList.remove();
+
+    if (media.length && state.kind !== 'document') {
+      grid.classList.remove('hidden');
+      grid.insertAdjacentHTML('beforeend', mediaHtml(media));
+      bindThumbLoads(grid);
+    }
+    if (docs.length && state.kind !== 'photo' && state.kind !== 'video') {
+      list.classList.remove('hidden');
+      list.insertAdjacentHTML('beforeend', docsHtml(docs));
+    }
+  }
+
+  function render(append, newItems) {
+    const grid = $('#mediaGrid');
+    const list = $('#docList');
+    if (!grid || !list) return;
+    updateBulkBar();
+
+    if (append) {
+      appendRenderedItems(newItems || []);
+      return;
+    }
+
+    if (!state.items.length) {
+      grid.classList.remove('hidden');
+      list.classList.add('hidden');
+      grid.innerHTML = emptyHtml();
+      list.innerHTML = '';
+      return;
+    }
+
+    const media = state.items.filter(function (i) {
+      const mk = itemMediaKind(i);
+      return mk === 'photo' || mk === 'video';
+    });
+    const docs = state.items.filter(function (i) {
+      return i.kind === 'document';
+    });
+
+    if (state.kind === 'document' || (state.kind === 'trash' && media.length === 0)) {
+      grid.classList.add('hidden');
+      list.classList.remove('hidden');
+      grid.innerHTML = '';
+      list.innerHTML = (docs.length ? docsHtml(docs) : '') + (state.kind === 'trash' && media.length ? '' : docs.length ? '' : emptyHtml());
+      if (state.kind === 'trash' && !docs.length && !media.length) {
+        list.innerHTML = emptyHtml();
+      }
+      if (state.kind !== 'trash' || media.length === 0) {
+        if (state.kind === 'document') {
+          list.innerHTML = docs.length ? docsHtml(docs) : emptyHtml();
+        }
+        return;
+      }
+    }
+
+    if (state.kind === 'photo' || state.kind === 'video') {
+      list.classList.add('hidden');
+      grid.classList.remove('hidden');
+      list.innerHTML = '';
+      grid.innerHTML = media.length ? mediaHtml(media) : emptyHtml();
+      bindThumbLoads(grid);
+      return;
+    }
+
+    // all + trash mixed
+    grid.classList.toggle('hidden', media.length === 0 && docs.length > 0);
+    list.classList.toggle('hidden', docs.length === 0);
+    grid.innerHTML = media.length ? mediaHtml(media) : docs.length ? '' : emptyHtml();
+    list.innerHTML = docs.length ? docsHtml(docs) : '';
+    if (!media.length && !docs.length) {
+      grid.classList.remove('hidden');
+      grid.innerHTML = emptyHtml();
+    }
+    bindThumbLoads(grid);
+  }
+
+  function mediaHtml(items, eagerLimit) {
+    const eagerCount = Math.max(0, Number(eagerLimit) || 0);
+    return items
+      .map(function (item, index) {
+        const mk = itemMediaKind(item) || item.kind;
+        const useThumb = mk === 'photo' || mk === 'video';
+        const thumb = useThumb
+          ? '<img src="/api/files/' +
+            item.id +
+            '/thumb" alt="" loading="' +
+            (index < eagerCount ? 'eager' : 'lazy') +
+            '" decoding="async" draggable="false" width="280" height="280" data-fallback="icon">'
+          : iconVideo();
+        const play = mk === 'video' ? '<div class="play-badge"><span>▶</span></div>' : '';
+        const loadingClass = useThumb ? ' is-loading' : '';
+        const sel = state.selected[item.id] ? ' is-selected' : '';
+        const pinMark = item.pinned ? pinBadgeHtml() : '';
+        return (
+          '<article class="media-card' +
+          sel +
+          (item.pinned ? ' is-pinned' : '') +
+          '" data-id="' +
+          item.id +
+          '">' +
+          checkHtml(item.id) +
+          pinMark +
+          '<button type="button" class="media-open" data-action="open" data-id="' +
+          item.id +
+          '" aria-label="Open ' +
+          escapeHtml(item.name) +
+          '">' +
+          '<div class="media-thumb' +
+          loadingClass +
+          '" data-kind="' +
+          item.kind +
+          '">' +
+          thumb +
+          play +
+          '</div>' +
+          '<div class="media-info">' +
+          '<div class="media-name">' +
+          escapeHtml(item.name) +
+          '</div>' +
+          '<div class="media-meta">' +
+          kindLabel(item.kind) +
+          ' . ' +
+          formatSize(item.size) +
+          (item.deletedAt ? ' . ' + formatDate(item.deletedAt) : '') +
+          '</div>' +
+          encryptionBadgeHtml() +
+          tagsHtml(item.tags) +
+          '</div></button>' +
+          favoriteButtonHtml(item) +
+          '<button type="button" class="card-actions-btn" data-action="actions" data-id="' +
+          item.id +
+          '" title="Actions" aria-label="Actions for ' +
+          escapeHtml(item.name) +
+          '">' +
+          iconMore() +
+          '</button></article>'
+        );
+      })
+      .join('');
+  }
+
+  function bindThumbLoads(root) {
+    if (!root) return;
+    const imgs = root.querySelectorAll('.media-thumb img');
+    for (let i = 0; i < imgs.length; i++) {
+      const img = imgs[i];
+      if (img._vraxtalThumbBound) continue;
+      img._vraxtalThumbBound = true;
+      const wrap = img.closest('.media-thumb');
+      const mark = function () {
+        img.classList.add('is-loaded');
+        if (wrap) {
+          wrap.classList.remove('is-loading');
+          wrap.classList.add('is-loaded');
+        }
+      };
+      const showFallbackIcon = function () {
+        if (!wrap) return;
+        wrap.classList.remove('is-loading');
+        const kind = wrap.getAttribute('data-kind') || 'video';
+        const play = kind === 'video' ? '<div class="play-badge"><span>▶</span></div>' : '';
+        wrap.innerHTML = iconVideo() + play;
+      };
+      if (img.complete && img.naturalWidth > 0) {
+        mark();
+      } else if (img.complete && img.naturalWidth === 0) {
+        showFallbackIcon();
+      } else {
+        img.addEventListener('load', mark, { once: true });
+        img.addEventListener('error', showFallbackIcon, { once: true });
+      }
+    }
+  }
+
+  function docsHtml(items) {
+    return items
+      .map(function (item) {
+        const sel = state.selected[item.id] ? ' is-selected' : '';
+        const openAction = isPdf(item) || state.selectMode ? 'open' : 'open';
+        const pinMark = item.pinned ? pinBadgeHtml() : '';
+        return (
+          '<div class="doc-card' +
+          sel +
+          (item.pinned ? ' is-pinned' : '') +
+          '" data-id="' +
+          item.id +
+          '">' +
+          checkHtml(item.id) +
+          pinMark +
+          '<div class="doc-icon">' +
+          iconDoc() +
+          '</div>' +
+          '<button type="button" class="doc-info" data-action="' +
+          openAction +
+          '" data-id="' +
+          item.id +
+          '">' +
+          '<div class="media-name">' +
+          escapeHtml(item.name) +
+          '</div>' +
+          '<div class="media-meta">' +
+          formatSize(item.size) +
+          ' . ' +
+          formatDate(item.createdAt || item.deletedAt) +
+          '</div>' +
+          encryptionBadgeHtml() +
+          tagsHtml(item.tags) +
+          '</button>' +
+          '<div class="doc-actions">' +
+          favoriteButtonHtml(item) +
+          '<button type="button" class="card-actions-btn card-actions-btn--inline" data-action="actions" data-id="' +
+          item.id +
+          '" title="Actions" aria-label="Actions for ' +
+          escapeHtml(item.name) +
+          '">' +
+          iconMore() +
+          '</button>' +
+          '</div></div>'
+        );
+      })
+      .join('');
+  }
+
+  function renameFile(id) {
+    const item = state.items.find(function (i) {
+      return i.id === id;
+    });
+    if (!item) return;
+    const next = window.prompt('Nama baru:', item.name);
+    if (next == null) return;
+    const name = String(next).trim();
+    if (!name || name === item.name) return;
+    return ensureCsrf()
+      .then(function () {
+        return api('/api/files/' + id + '/rename', {
+          method: 'PATCH',
+          body: { name: name },
+          timeout: 10000,
+        });
+      })
+      .then(function (data) {
+        toast('Renamed → ' + ((data && data.name) || name), 'success');
+        return loadFiles();
+      })
+      .catch(function (err) {
+        toast(err.message || 'Rename gagal');
+      });
+  }
+
+  function togglePin(id) {
+    const item = state.items.find(function (i) {
+      return i.id === id;
+    });
+    if (!item) return;
+    const pinned = !item.pinned;
+    return ensureCsrf()
+      .then(function () {
+        return api('/api/files/' + id + '/pin', {
+          method: 'PATCH',
+          body: { pinned: pinned },
+          timeout: 10000,
+        });
+      })
+      .then(function () {
+        toast(pinned ? 'Pinned' : 'Unpinned', 'success');
+        return loadFiles();
+      })
+      .catch(function (err) {
+        toast(err.message || 'Pin gagal');
+      });
+  }
+
+  function itemById(id) {
+    return state.items.find(function (item) { return item.id === id; }) || null;
+  }
+
+  function parseTagsInput(value) {
+    const seen = {};
+    return String(value || '')
+      .split(/[,;#]+/)
+      .map(function (tag) { return tag.trim().toLowerCase().slice(0, 32); })
+      .filter(function (tag) {
+        if (!tag || seen[tag]) return false;
+        seen[tag] = true;
+        return true;
+      })
+      .slice(0, 20);
+  }
+
+  function closeActionSheet() {
+    closeModal($('#actionModal'));
+    const notes = $('#actionNotes');
+    const tags = $('#actionTags');
+    const error = $('#actionError');
+    if (notes) notes.value = '';
+    if (tags) tags.value = '';
+    if (error) {
+      error.hidden = true;
+      error.textContent = '';
+    }
+    state.actionItem = null;
+  }
+
+  function openActionSheet(item) {
+    if (!item) return;
+    state.actionItem = item;
+    const inTrash = state.kind === 'trash' || !!item.deletedAt;
+    const name = $('#actionFileName');
+    const meta = $('#actionFileMeta');
+    const notes = $('#actionNotes');
+    const tags = $('#actionTags');
+    const pin = $('#actionPin');
+    const rename = $('#actionRename');
+    const trash = $('#actionTrash');
+    const restore = $('#actionRestore');
+    const save = $('#actionSave');
+    if (name) name.textContent = item.name || 'Untitled';
+    if (meta) {
+      meta.textContent =
+        kindLabel(item.kind) +
+        ' · ' +
+        formatSize(Number(item.size) || 0) +
+        (item.deletedAt ? ' · in trash' : '');
+    }
+    if (notes) {
+      notes.value = item.notes || '';
+      notes.maxLength = Number(state.config.notesMaxLen) || 2000;
+      notes.disabled = inTrash;
+    }
+    if (tags) {
+      tags.value = (item.tags || []).join(', ');
+      tags.disabled = inTrash;
+    }
+    if (pin) {
+      pin.textContent = item.pinned ? 'Unpin' : 'Pin';
+      pin.hidden = inTrash;
+    }
+    if (rename) rename.hidden = inTrash;
+    if (trash) {
+      trash.hidden = inTrash;
+      trash.textContent = 'Trash';
+    }
+    if (restore) restore.hidden = !inTrash;
+    if (save) save.hidden = inTrash;
+    openModal($('#actionModal'));
+    setTimeout(function () {
+      const first = inTrash ? restore : notes;
+      if (first) first.focus();
+    }, 40);
+  }
+
+  function saveActionDetails() {
+    const item = state.actionItem;
+    if (!item || state.kind === 'trash') return;
+    const notes = String((($('#actionNotes') || {}).value || '')).slice(
+      0,
+      Number(state.config.notesMaxLen) || 2000
+    );
+    const tags = parseTagsInput((($('#actionTags') || {}).value || ''));
+    const button = $('#actionSave');
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'Saving...';
+    }
+    Promise.all([
+      api('/api/files/' + item.id, { method: 'PATCH', body: { notes: notes } }),
+      api('/api/files/' + item.id + '/tags', { method: 'PATCH', body: { tags: tags } }),
+    ])
+      .then(function () {
+        item.notes = notes;
+        item.tags = tags;
+        if (state.current && state.current.id === item.id) {
+          state.current.notes = notes;
+          state.current.tags = tags;
+        }
+        closeActionSheet();
+        render();
+        loadTagCloud(true);
+        toast('File details saved', 'success');
+      })
+      .catch(function (err) {
+        const error = $('#actionError');
+        if (error) {
+          error.textContent = err.message || 'Gagal menyimpan detail';
+          error.hidden = false;
+        } else toast(err.message);
+      })
+      .then(function () {
+        if (button) {
+          button.disabled = false;
+          button.textContent = 'Save';
+        }
+      });
+  }
+
+  // -- Upload ------------------------------------------------
+
+  function setProgress(pct, opts) {
+    opts = opts || {};
+    const box = $('#uploadProgress');
+    const fill = $('#progressFill');
+    const bar = $('#progressBar');
+    const fileEl = $('#progressText');
+    const pctEl = $('#progressPct');
+    const countEl = $('#progressCount');
+    const labelEl = $('#progressLabel');
+    const n = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+
+    if (box) box.removeAttribute('hidden');
+    if (fill) fill.style.width = n + '%';
+    if (bar) bar.setAttribute('aria-valuenow', String(n));
+    if (pctEl) pctEl.textContent = n + '%';
+
+    if (labelEl) {
+      if (opts.done) labelEl.textContent = 'DONE';
+      else if (opts.failed && !opts.file) labelEl.textContent = 'FAILED';
+      else labelEl.textContent = 'UPLOADING';
+    }
+
+    if (fileEl) {
+      if (opts.file) fileEl.textContent = opts.file;
+      else if (opts.text) fileEl.textContent = opts.text;
+      else if (opts.done) fileEl.textContent = opts.text || 'Upload complete';
+    }
+    if (countEl) {
+      if (opts.current != null && opts.total != null) {
+        countEl.textContent = opts.current + ' / ' + opts.total;
+      } else if (opts.countText) {
+        countEl.textContent = opts.countText;
+      } else {
+        countEl.textContent = '';
+      }
+    }
+  }
+
+  function hideProgressSoon() {
+    setTimeout(function () {
+      const box = $('#uploadProgress');
+      if (box) box.setAttribute('hidden', '');
+      const fill = $('#progressFill');
+      if (fill) fill.style.width = '0%';
+      const pctEl = $('#progressPct');
+      if (pctEl) pctEl.textContent = '0%';
+      const countEl = $('#progressCount');
+      if (countEl) countEl.textContent = '';
+      const fileEl = $('#progressText');
+      if (fileEl) fileEl.textContent = '';
+      document.body.classList.remove('uploading');
+    }, 1100);
+  }
+
+  // Adaptive upload: fill the Cloudflare tunnel pipe, back off only on real failures.
+  // Measured ~1 MB/s when stuck at concurrency=1 + 4MB chunks + noteFail-on-retry.
+  const CHUNK_SIZE_FALLBACK = 8 * 1024 * 1024;
+  const CHUNK_RETRIES = 6;
+  const CHUNK_CONCURRENCY_MIN = 2;
+  // 1 vCPU / 1GB VPS: four 6MiB buffers fill the tunnel without excess
+  // memory, disk, and event-loop contention from six simultaneous requests.
+  const CHUNK_CONCURRENCY_MAX = 4;
+  const FILE_CONCURRENCY_LARGE = 1; // large files: seal must not fight next upload
+  const FILE_CONCURRENCY_SMALL = 3; // small files can go wider
+  const XHR_TIMEOUT_MS = 180000;
+  const STALL_MS = 45000; // long stall before abort — CF tunnel can pause briefly
+  // Single-shot multipart is faster than many chunks for medium files (CF free ≤100MB body).
+  const DIRECT_UPLOAD_MAX = 32 * 1024 * 1024;
+  const UPLOAD_RESUME_KEY = 'vraxtal_vault_upload_resume';
+  const ADAPT_KEY = 'vraxtal_vault_upload_adapt_v2';
+
+  /** Live throughput / concurrency tuner (persisted lightly across files in session). */
+  function loadAdapt() {
+    try {
+      const o = JSON.parse(storageGet('sessionStorage', ADAPT_KEY, '{}'));
+      return {
+        concurrency: Math.min(
+          CHUNK_CONCURRENCY_MAX,
+          Math.max(CHUNK_CONCURRENCY_MIN, Number(o.concurrency) || 3)
+        ),
+        ewmaBps: Number(o.ewmaBps) || 0,
+      };
+    } catch (e) {
+      return { concurrency: 3, ewmaBps: 0 };
+    }
+  }
+
+  function saveAdapt(a) {
+    try {
+      storageSet(
+        'sessionStorage',
+        ADAPT_KEY,
+        JSON.stringify({ concurrency: a.concurrency, ewmaBps: a.ewmaBps, at: Date.now() })
+      );
+    } catch (e) { /* ignore */ }
+  }
+
+  function createUploadAdapter() {
+    const a = loadAdapt();
+    let successStreak = 0;
+    let failStreak = 0;
+    return {
+      concurrency: a.concurrency,
+      ewmaBps: a.ewmaBps,
+      noteSuccess: function (bytes, ms) {
+        if (!(ms > 0) || !(bytes > 0)) return;
+        const bps = (bytes * 1000) / ms;
+        this.ewmaBps = this.ewmaBps > 0 ? this.ewmaBps * 0.65 + bps * 0.35 : bps;
+        successStreak += 1;
+        failStreak = 0;
+        // Ramp quickly when link is healthy
+        if (successStreak >= 1 && this.ewmaBps > 400 * 1024 && this.concurrency < CHUNK_CONCURRENCY_MAX) {
+          this.concurrency = Math.min(CHUNK_CONCURRENCY_MAX, this.concurrency + 1);
+          successStreak = 0;
+        }
+        if (this.ewmaBps > 2 * 1024 * 1024 && this.concurrency < CHUNK_CONCURRENCY_MAX) {
+          this.concurrency = CHUNK_CONCURRENCY_MAX;
+        }
+        saveAdapt(this);
+      },
+      // Only call on permanent failure (after retries), not each retry attempt.
+      noteFail: function () {
+        failStreak += 1;
+        successStreak = 0;
+        if (failStreak === 1 && this.concurrency > CHUNK_CONCURRENCY_MIN + 1) {
+          this.concurrency = Math.max(CHUNK_CONCURRENCY_MIN, this.concurrency - 1);
+        } else if (failStreak >= 3) {
+          this.concurrency = CHUNK_CONCURRENCY_MIN;
+        }
+        saveAdapt(this);
+      },
+      pickChunkSize: function () {
+        const max = Math.max(1, Number(state.config.maxChunkSize) || CHUNK_SIZE_FALLBACK);
+        const base = Math.min(
+          max,
+          Math.max(1024 * 1024, Number(state.config.recommendedChunkSize) || CHUNK_SIZE_FALLBACK)
+        );
+        // Prefer full server max on any decent link — fewer RTT rounds.
+        if (this.ewmaBps > 600 * 1024 || !this.ewmaBps) {
+          return Math.floor(max);
+        }
+        return Math.floor(base);
+      },
+      formatSpeed: function () {
+        if (!(this.ewmaBps > 0)) return '';
+        const mb = this.ewmaBps / (1024 * 1024);
+        if (mb >= 1) return mb.toFixed(1) + ' MB/s';
+        return Math.round(this.ewmaBps / 1024) + ' KB/s';
+      },
+    };
+  }
+
+  // Shared adapter for the whole batch (learns as files upload)
+  let uploadAdapter = createUploadAdapter();
+
+  function chunkThreshold() {
+    // Files below this go as one multipart POST (much less overhead than 30+ chunks).
+    const cfgDirect = Number(state.config.directUploadMaxBytes) || DIRECT_UPLOAD_MAX;
+    const maxChunk = Number(state.config.maxChunkSize) || CHUNK_SIZE_FALLBACK;
+    return Math.max(maxChunk, Math.min(cfgDirect, 48 * 1024 * 1024));
+  }
+
+  function uuid() {
+    if (crypto.randomUUID) return crypto.randomUUID();
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
+      const r = (Math.random() * 16) | 0;
+      const v = c === 'x' ? r : (r & 0x3) | 0x8;
+      return v.toString(16);
+    });
+  }
+
+  function sleep(ms) {
+    return new Promise(function (r) {
+      setTimeout(r, ms);
+    });
+  }
+
+  function resumeMapLoad() {
+    try {
+      const raw = storageGet('sessionStorage', UPLOAD_RESUME_KEY, '');
+      if (!raw) return {};
+      const o = JSON.parse(raw);
+      return o && typeof o === 'object' ? o : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function resumeMapSave(map) {
+    storageSet('sessionStorage', UPLOAD_RESUME_KEY, JSON.stringify(map));
+  }
+
+  function resumeGet(key) {
+    const m = resumeMapLoad();
+    return m[key] || null;
+  }
+
+  function resumeSet(key, uploadId) {
+    const m = resumeMapLoad();
+    m[key] = { uploadId: uploadId, at: Date.now() };
+    // prune entries older than 6h
+    const cutoff = Date.now() - 6 * 60 * 60 * 1000;
+    Object.keys(m).forEach(function (k) {
+      if (!m[k] || !m[k].at || m[k].at < cutoff) delete m[k];
+    });
+    resumeMapSave(m);
+  }
+
+  function resumeClear(key) {
+    const m = resumeMapLoad();
+    if (m[key]) {
+      delete m[key];
+      resumeMapSave(m);
+    }
+  }
+
+  function uploadCancelError() {
+    const err = makeRequestError('Upload dibatalkan', 499);
+    err.cancelled = true;
+    return err;
+  }
+
+  function waitForUploadResume() {
+    if (state.uploadCancelled) return Promise.reject(uploadCancelError());
+    if (!state.uploadPaused) return Promise.resolve();
+    return new Promise(function (resolve, reject) {
+      state.uploadWaiters.push({ resolve: resolve, reject: reject });
+    });
+  }
+
+  function setUploadPaused(paused) {
+    if (!state.uploading) return;
+    state.uploadPaused = !!paused;
+    const button = $('#uploadPause');
+    const label = $('#progressLabel');
+    if (button) button.textContent = state.uploadPaused ? 'Resume' : 'Pause';
+    if (label) label.textContent = state.uploadPaused ? 'PAUSED' : 'UPLOADING';
+    if (!state.uploadPaused) {
+      const waiters = state.uploadWaiters.splice(0);
+      waiters.forEach(function (waiter) { waiter.resolve(); });
+    }
+  }
+
+  function cancelUploadBatch() {
+    if (!state.uploading && !state.queueDraining) return;
+    state.uploadCancelled = true;
+    state.uploadPaused = false;
+    state.uploadQueue = [];
+    const waiters = state.uploadWaiters.splice(0);
+    waiters.forEach(function (waiter) { waiter.reject(uploadCancelError()); });
+    state.activeXhrs.slice().forEach(function (xhr) {
+      try { xhr.abort(); } catch (e) { /* ignore */ }
+    });
+    const sessions = Object.keys(state.activeUploadIds);
+    sessions.forEach(function (uploadId) {
+      const info = state.activeUploadIds[uploadId];
+      if (info && info.resumeKey) resumeClear(info.resumeKey);
+      api('/api/files/chunk/' + uploadId, { method: 'DELETE', timeout: 15000 }).catch(function () {});
+    });
+    const label = $('#progressLabel');
+    if (label) label.textContent = 'CANCELLED';
+    toast('Upload cancelled');
+  }
+
+  /**
+   * XHR FormData upload with stall detection (progress froze → abort + reject for retry).
+   */
+  function xhrForm(url, formData, onProgress, timeoutMs) {
+    return new Promise(function (resolve, reject) {
+      if (state.uploadCancelled) {
+        reject(uploadCancelError());
+        return;
+      }
+      const xhr = new XMLHttpRequest();
+      state.activeXhrs.push(xhr);
+      let settled = false;
+      let lastProgressAt = Date.now();
+      let lastLoaded = 0;
+      let stallTimer = null;
+
+      function cleanup() {
+        if (stallTimer) {
+          clearInterval(stallTimer);
+          stallTimer = null;
+        }
+        const xhrIndex = state.activeXhrs.indexOf(xhr);
+        if (xhrIndex !== -1) state.activeXhrs.splice(xhrIndex, 1);
+      }
+
+      function fail(err) {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        try {
+          xhr.abort();
+        } catch (e) { /* ignore */ }
+        reject(err);
+      }
+
+      function ok(data) {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(data);
+      }
+
+      xhr.open('POST', location.origin + url);
+      xhr.withCredentials = true;
+      xhr.timeout = timeoutMs || XHR_TIMEOUT_MS;
+      if (state.csrfToken) xhr.setRequestHeader('X-CSRF-Token', state.csrfToken);
+
+      xhr.upload.onprogress = function (e) {
+        if (!e.lengthComputable) return;
+        if (e.loaded > lastLoaded) {
+          lastLoaded = e.loaded;
+          lastProgressAt = Date.now();
+          markActivity();
+        }
+        if (onProgress) onProgress(e.loaded, e.total);
+      };
+      // The request body is fully at the server. Do not misclassify time spent
+      // waiting for the JSON response as a stalled upload and resend the chunk.
+      xhr.upload.onload = function () {
+        lastProgressAt = Date.now();
+        if (stallTimer) {
+          clearInterval(stallTimer);
+          stallTimer = null;
+        }
+      };
+
+      stallTimer = setInterval(function () {
+        if (settled) return;
+        if (Date.now() - lastProgressAt > STALL_MS) {
+          fail(makeRequestError('Upload macet - mencoba lagi...', 0));
+        }
+      }, 2000);
+
+      xhr.onload = function () {
+        let data = {};
+        try {
+          data = JSON.parse(xhr.responseText);
+        } catch (e) { /* ignore */ }
+        if (xhr.status === 401) {
+          window.location.replace('/');
+          fail(makeRequestError('Unauthorized', 401));
+          return;
+        }
+        if (xhr.status >= 400) {
+          const err = makeRequestError(
+            data.error || 'Upload gagal (' + xhr.status + ')',
+            xhr.status,
+            parseRetryAfter(xhr.getResponseHeader('Retry-After'))
+          );
+          err.data = data;
+          fail(err);
+          return;
+        }
+        if (data.csrfToken) state.csrfToken = data.csrfToken;
+        ok(data);
+      };
+      xhr.onerror = function () {
+        fail(makeRequestError('Koneksi putus', 0));
+      };
+      xhr.ontimeout = function () {
+        fail(makeRequestError('Timeout - mencoba lagi...', 0));
+      };
+      xhr.onabort = function () {
+        if (!settled) fail(state.uploadCancelled ? uploadCancelError() : makeRequestError('Upload terputus', 0));
+      };
+      xhr.send(formData);
+    });
+  }
+
+  async function withRetry(fn, retries) {
+    let lastErr;
+    for (let i = 0; i < retries; i++) {
+      try {
+        await waitForUploadResume();
+        if (i > 0) {
+          try {
+            await ensureCsrf();
+          } catch (e) { /* continue */ }
+        }
+        return await fn(i);
+      } catch (err) {
+        lastErr = err;
+        const status = Number(err && err.status) || 0;
+        const transient = status === 0 || status === 408 || status === 425 || status === 429 || status >= 500;
+        if ((err && err.cancelled) || status === 401 || !transient) throw err;
+        if (i < retries - 1) {
+          const base = 600 * Math.pow(2, Math.min(i, 5));
+          const retryAfter = Math.min(120000, Number(err.retryAfterMs) || 0);
+          await sleep(Math.max(retryAfter, base + Math.floor(Math.random() * 400)));
+        }
+      }
+    }
+    throw lastErr;
+  }
+
+  async function uploadSmallFile(file, onProgress) {
+    const uploadId = uuid();
+    const fingerprint = fileFingerprint(file, 0);
+    return withRetry(function () {
+      // Recreate FormData for every retry; uploadId keeps the server operation idempotent.
+      const fd = new FormData();
+      fd.append('uploadId', uploadId);
+      fd.append('fingerprint', fingerprint);
+      fd.append('files', file);
+      return xhrForm('/api/files', fd, onProgress, Math.max(XHR_TIMEOUT_MS, 60000 + file.size / 50));
+    }, CHUNK_RETRIES);
+  }
+
+  async function uploadChunkedFile(file, onByteProgress) {
+    const adapter = uploadAdapter;
+    const chunkSize = adapter.pickChunkSize();
+    const fingerprint = fileFingerprint(file, chunkSize);
+    const rKey = fingerprint;
+    let uploadId = null;
+    const prev = resumeGet(rKey);
+    if (prev && prev.uploadId) uploadId = prev.uploadId;
+    if (!uploadId) uploadId = uuid();
+    resumeSet(rKey, uploadId);
+    state.activeUploadIds[uploadId] = { resumeKey: rKey };
+
+    const total = Math.max(1, Math.ceil(file.size / chunkSize));
+    let received = [];
+    let committedResult = null;
+    try {
+      const st = await api('/api/files/chunk-status/' + uploadId, { timeout: 15000 });
+      if (st && st.committed && st.result) {
+        resumeClear(rKey);
+        delete state.activeUploadIds[uploadId];
+        return st.result;
+      }
+      if (st && st.received) received = st.received;
+      const meta = st && st.meta;
+      const mismatch =
+        meta &&
+        (Number(meta.total) !== total ||
+          Number(meta.chunkSize) !== chunkSize ||
+          Number(meta.size) !== file.size ||
+          Number(meta.lastModified || 0) !== Number(file.lastModified || 0) ||
+          String(meta.fingerprint || '') !== fingerprint);
+      if (mismatch || (st && st.total && Number(st.total) !== total && received.length)) {
+        await api('/api/files/chunk/' + uploadId, { method: 'DELETE', timeout: 15000 }).catch(function () {});
+        delete state.activeUploadIds[uploadId];
+        uploadId = uuid();
+        resumeSet(rKey, uploadId);
+        state.activeUploadIds[uploadId] = { resumeKey: rKey };
+        received = [];
+      }
+    } catch (e) { /* new session */ }
+
+    const chunkDone = new Array(total);
+    const chunkProg = new Array(total);
+    for (let i = 0; i < total; i++) {
+      const full = Math.min(chunkSize, file.size - i * chunkSize);
+      if (received.indexOf(i) !== -1) {
+        chunkDone[i] = true;
+        chunkProg[i] = full;
+      } else {
+        chunkDone[i] = false;
+        chunkProg[i] = 0;
+      }
+    }
+
+    function reportProgress() {
+      if (!onByteProgress) return;
+      let sum = 0;
+      for (let i = 0; i < total; i++) sum += chunkProg[i] || 0;
+      onByteProgress(Math.min(file.size, sum), file.size, adapter.formatSpeed(), adapter.concurrency);
+    }
+    reportProgress();
+
+    const pending = [];
+    for (let index = 0; index < total; index++) {
+      if (!chunkDone[index]) pending.push(index);
+    }
+
+    async function uploadOneChunk(index) {
+      const start = index * chunkSize;
+      const end = Math.min(file.size, start + chunkSize);
+      const blob = file.slice(start, end);
+      const partBytes = end - start;
+      const t0 = Date.now();
+
+      try {
+        const chunkResult = await withRetry(function (attempt) {
+          if (attempt > 0) {
+            // Retry only — do NOT noteFail here (was killing concurrency to 1).
+            reportProgress();
+            markActivity();
+          }
+          const fd = new FormData();
+          fd.append('uploadId', uploadId);
+          fd.append('index', String(index));
+          fd.append('total', String(total));
+          fd.append('originalName', file.name);
+          fd.append('mimeType', file.type || 'application/octet-stream');
+          fd.append('size', String(file.size));
+          fd.append('chunkSize', String(chunkSize));
+          fd.append('lastModified', String(Number(file.lastModified) || 0));
+          fd.append('fingerprint', fingerprint);
+          fd.append('chunk', blob, file.name + '.part' + index);
+          return xhrForm(
+            '/api/files/chunk',
+            fd,
+            function (loaded) {
+              chunkProg[index] = Math.min(partBytes, loaded);
+              reportProgress();
+            },
+            Math.max(XHR_TIMEOUT_MS, 30000 + partBytes / 25)
+          );
+        }, CHUNK_RETRIES);
+        if (chunkResult && chunkResult.committed && chunkResult.result) {
+          committedResult = chunkResult.result;
+        }
+      } catch (err) {
+        adapter.noteFail(); // permanent fail only (after all retries)
+        throw err;
+      }
+
+      chunkDone[index] = true;
+      chunkProg[index] = partBytes;
+      adapter.noteSuccess(partBytes, Math.max(1, Date.now() - t0));
+      reportProgress();
+      markActivity();
+    }
+
+    // Adaptive pool: target concurrency can rise/fall mid-file as adapter learns
+    await new Promise(function (resolve, reject) {
+      let cursor = 0;
+      let active = 0;
+      let finished = false;
+      let failed = null;
+
+      function doneOk() {
+        if (finished) return;
+        finished = true;
+        resolve();
+      }
+      function doneErr(err) {
+        if (finished) return;
+        finished = true;
+        reject(err);
+      }
+
+      function pump() {
+        if (finished || failed) return;
+        const target = Math.min(
+          Math.max(CHUNK_CONCURRENCY_MIN, adapter.concurrency || 1),
+          CHUNK_CONCURRENCY_MAX,
+          pending.length
+        );
+        while (active < target && cursor < pending.length) {
+          const my = cursor;
+          cursor += 1;
+          active += 1;
+          uploadOneChunk(pending[my])
+            .then(function () {
+              active -= 1;
+              if (cursor >= pending.length && active === 0) doneOk();
+              else pump();
+            })
+            .catch(function (err) {
+              active -= 1;
+              failed = err;
+              doneErr(err);
+            });
+        }
+        if (cursor >= pending.length && active === 0) doneOk();
+      }
+
+      if (!pending.length) doneOk();
+      else pump();
+    });
+
+    // Final gap-fill: query server for any missing parts (race / silent drop)
+    try {
+      const st = await api('/api/files/chunk-status/' + uploadId, { timeout: 15000 });
+      if (st && st.committed && st.result) {
+        resumeClear(rKey);
+        delete state.activeUploadIds[uploadId];
+        return st.result;
+      }
+      const got = (st && st.received) || [];
+      // gap-fill serially for safety
+      const prevC = adapter.concurrency;
+      adapter.concurrency = 1;
+      for (let i = 0; i < total; i++) {
+        if (got.indexOf(i) === -1) {
+          await uploadOneChunk(i);
+        }
+      }
+      adapter.concurrency = Math.max(1, prevC);
+    } catch (e) { /* assemble will report missing */ }
+
+    if (onByteProgress) onByteProgress(file.size, file.size, adapter.formatSpeed(), adapter.concurrency);
+
+    const accepted = committedResult || await withRetry(function () {
+      return api('/api/files/assemble', {
+        method: 'POST',
+        body: { uploadId: uploadId },
+        timeout: 30000,
+      });
+    }, CHUNK_RETRIES);
+
+    let result = accepted;
+    if (accepted && accepted.accepted) {
+      const finalizeStartedAt = Date.now();
+      const finalizeTimeoutMs = 20 * 60 * 1000;
+      while (true) {
+        if (state.uploadCancelled) throw uploadCancelError();
+        await waitForUploadResume();
+        if (Date.now() - finalizeStartedAt > finalizeTimeoutMs) {
+          throw makeRequestError('Penyimpanan file terlalu lama - coba lanjutkan upload', 0);
+        }
+        await sleep(1500);
+        markActivity();
+        const status = await api('/api/files/chunk-status/' + uploadId, { timeout: 15000 });
+        if (status && status.committed && status.result) {
+          result = status.result;
+          break;
+        }
+        if (status && status.failed) {
+          throw makeRequestError(status.error || 'Gagal mengenkripsi dan menyimpan file', 500);
+        }
+        // If the Node process restarted, queued work is deliberately reset to
+        // receiving. Durable parts remain, so safely enqueue finalization again.
+        if (status && status.exists && status.complete && !status.processing) {
+          await api('/api/files/assemble', {
+            method: 'POST',
+            body: { uploadId: uploadId },
+            timeout: 30000,
+          });
+        }
+        if (onByteProgress) {
+          onByteProgress(file.size, file.size, 'Encrypting & saving...', 1);
+        }
+      }
+    }
+
+    resumeClear(rKey);
+    delete state.activeUploadIds[uploadId];
+    return result;
+  }
+
+  function duplicateKey(name, size) {
+    return String(name) + '::' + String(size);
+  }
+
+  function fileFingerprint(file, chunkSize) {
+    const name = String(file && file.name || '');
+    let hash = 2166136261;
+    for (let i = 0; i < name.length; i++) {
+      hash ^= name.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    return [
+      name.slice(0, 160),
+      (hash >>> 0).toString(16).padStart(8, '0'),
+      String(Number(file && file.size) || 0),
+      String(Number(file && file.lastModified) || 0),
+      String(Number(chunkSize) || 0),
+    ].join('::');
+  }
+
+  function openDupModal(duplicates, uniqueCount) {
+    return new Promise(function (resolve) {
+      const modal = $('#dupModal');
+      const list = $('#dupList');
+      const lead = $('#dupLead');
+      const hint = $('#dupHint');
+      if (!modal || !list) {
+        resolve('skip');
+        return;
+      }
+      list.innerHTML = duplicates
+        .map(function (d) {
+          return (
+            '<li><span class="dup-name">' +
+            escapeHtml(d.name) +
+            '</span><span class="dup-meta">' +
+            formatSize(d.size) +
+            (d.createdAt ? ' . in vault ' + formatDate(d.createdAt) : '') +
+            '</span></li>'
+          );
+        })
+        .join('');
+      if (lead) {
+        lead.textContent =
+          duplicates.length === 1
+            ? '1 possible duplicate has the same name and size.'
+            : duplicates.length + ' possible duplicates have the same name and size.';
+      }
+      if (hint) {
+        hint.textContent =
+          uniqueCount > 0
+            ? uniqueCount + ' new file(s) will still upload if you skip existing ones.'
+            : 'All selected files already exist - nothing new to upload if you skip.';
+      }
+      function finish(choice) {
+        modal.classList.remove('is-open');
+        modal.setAttribute('hidden', '');
+        modal.setAttribute('aria-hidden', 'true');
+        document.body.style.overflow = '';
+        cleanup();
+        resolve(choice);
+      }
+      function onSkip() { finish('skip'); }
+      function onAll() { finish('all'); }
+      function onCancel() { finish('cancel'); }
+      function onBackdrop(e) { if (e.target === modal) finish('cancel'); }
+      function onKey(e) { if (e.key === 'Escape') finish('cancel'); }
+      function cleanup() {
+        ['#dupSkipAll', '#dupUploadAll', '#dupCancel', '#dupModalClose'].forEach(function (s) {
+          const el = $(s);
+          if (!el) return;
+          el.replaceWith(el.cloneNode(true));
+        });
+        modal.removeEventListener('click', onBackdrop);
+        document.removeEventListener('keydown', onKey);
+      }
+      const skipBtn = $('#dupSkipAll');
+      const allBtn = $('#dupUploadAll');
+      const cancelBtn = $('#dupCancel');
+      const closeBtn = $('#dupModalClose');
+      if (skipBtn) skipBtn.addEventListener('click', onSkip);
+      if (allBtn) allBtn.addEventListener('click', onAll);
+      if (cancelBtn) cancelBtn.addEventListener('click', onCancel);
+      if (closeBtn) closeBtn.addEventListener('click', onCancel);
+      modal.addEventListener('click', onBackdrop);
+      document.addEventListener('keydown', onKey);
+      modal.removeAttribute('hidden');
+      modal.classList.add('is-open');
+      modal.setAttribute('aria-hidden', 'false');
+      document.body.style.overflow = 'hidden';
+      if (skipBtn) skipBtn.focus();
+    });
+  }
+
+  async function filterDuplicates(files) {
+    if (!files.length) return files;
+    try {
+      const payload = files.map(function (f) {
+        return { name: f.name, size: f.size };
+      });
+      const result = await api('/api/files/check', {
+        method: 'POST',
+        body: { files: payload },
+        timeout: 20000,
+      });
+      const dups = result.duplicates || [];
+      if (!dups.length) return files;
+      const choice = await openDupModal(dups, result.uniqueCount || 0);
+      if (choice === 'cancel') return [];
+      if (choice === 'all') return files;
+      const dupKeys = {};
+      dups.forEach(function (d) {
+        dupKeys[duplicateKey(d.name, d.size)] = true;
+      });
+      const filtered = files.filter(function (f) {
+        return !dupKeys[duplicateKey(f.name, f.size)];
+      });
+      if (!filtered.length) toast('All possible duplicates skipped', 'success');
+      else toast('Skipped ' + dups.length + ' possible duplicate(s) · uploading ' + filtered.length, 'success');
+      return filtered;
+    } catch (err) {
+      console.warn('duplicate check failed', err);
+      return files;
+    }
+  }
+
+  function enqueueUploadFiles(fileList) {
+    const files = Array.prototype.slice.call(fileList || []);
+    if (!files.length) return;
+    state.uploadQueue.push(files);
+    if (state.queueDraining) toast('Added ' + files.length + ' file(s) to upload queue', 'success');
+    drainUploadQueue().catch(function (e) { console.warn('upload queue:', e && e.message ? e.message : e); });
+  }
+
+  async function drainUploadQueue() {
+    if (state.queueDraining) return;
+    state.queueDraining = true;
+    try {
+      while (state.uploadQueue.length) {
+        const batch = state.uploadQueue.shift();
+        await runUploadBatch(batch);
+        if (state.uploadCancelled) break;
+      }
+    } finally {
+      state.queueDraining = false;
+      state.uploadCancelled = false;
+      state.uploadPaused = false;
+      state.uploadWaiters = [];
+    }
+  }
+
+  async function runUploadBatch(fileList) {
+    let files = Array.prototype.slice.call(fileList || []);
+    if (!files.length) return;
+    const maxSize = Number(state.config.maxFileSize) || 500 * 1024 * 1024;
+    const rejected = files.filter(function (file) { return !file.size || file.size > maxSize; });
+    files = files.filter(function (file) { return file.size > 0 && file.size <= maxSize; });
+    if (rejected.length) {
+      toast(rejected.length + ' file(s) skipped: empty or above ' + formatSize(maxSize));
+    }
+    if (!files.length) return;
+    files = await filterDuplicates(files);
+    if (!files.length) {
+      const input = $('#fileInput');
+      if (input) input.value = '';
+      return;
+    }
+    const totalBytes = files.reduce(function (s, f) {
+      return s + (f.size || 0);
+    }, 0);
+    let doneFiles = 0;
+    let failed = 0;
+
+    state.uploadCancelled = false;
+    state.uploadPaused = false;
+    state.uploading = true;
+    const pauseButton = $('#uploadPause');
+    if (pauseButton) pauseButton.textContent = 'Pause';
+    document.body.classList.add('uploading');
+    setProgress(1, {
+      text: 'Starting...',
+      current: 0,
+      total: files.length,
+    });
+
+    // Per-file progress map for parallel uploads
+    const fileLoaded = new Array(files.length);
+    for (let fi = 0; fi < files.length; fi++) fileLoaded[fi] = 0;
+    let finishedCount = 0;
+
+    // reset/reuse adaptive tuner for this batch
+    uploadAdapter = createUploadAdapter();
+    let lastSpeed = '';
+    let lastConc = uploadAdapter.concurrency;
+
+    function refreshOverall(activeName, activeIdx, speed, conc) {
+      let sum = 0;
+      for (let j = 0; j < files.length; j++) sum += fileLoaded[j] || 0;
+      const overall = totalBytes ? Math.round((sum / totalBytes) * 100) : 0;
+      const f = files[activeIdx];
+      if (speed) lastSpeed = speed;
+      if (conc) lastConc = conc;
+      const speedBit = lastSpeed ? ' · ' + lastSpeed : '';
+      const pipeBit = lastConc > 1 ? ' · x' + lastConc : '';
+      setProgress(Math.max(1, Math.min(99, overall)), {
+        file: activeName || (f && f.name) || 'file',
+        countText:
+          finishedCount +
+          '/' +
+          files.length +
+          (f
+            ? ' · ' + formatSize(fileLoaded[activeIdx] || 0) + '/' + formatSize(f.size)
+            : '') +
+          speedBit +
+          pipeBit,
+      });
+    }
+
+    // Large files: 1 at a time. All-small batch: up to 2 (fills pipe without seal fights).
+    const anyLarge = files.some(function (f) {
+      return f.size > chunkThreshold();
+    });
+    const filePool = anyLarge
+      ? FILE_CONCURRENCY_LARGE
+      : Math.min(FILE_CONCURRENCY_SMALL, files.length);
+
+    let nextIdx = 0;
+    async function fileWorker() {
+      while (true) {
+        const i = nextIdx;
+        nextIdx += 1;
+        if (i >= files.length) return;
+        const file = files[i];
+        const onProg = function (loadedInFile, _total, speed, conc) {
+          fileLoaded[i] = Math.min(file.size, loadedInFile);
+          refreshOverall(file.name, i, speed, conc);
+        };
+        try {
+          await waitForUploadResume();
+          markActivity();
+          if (i > 0 && i % 3 === 0) {
+            try {
+              await ensureCsrf();
+            } catch (e) { /* ignore */ }
+          }
+          if (file.size > chunkThreshold()) await uploadChunkedFile(file, onProg);
+          else
+            await uploadSmallFile(file, function (loaded) {
+              onProg(loaded);
+            });
+          fileLoaded[i] = file.size;
+          doneFiles += 1;
+          finishedCount += 1;
+          refreshOverall(file.name, i, uploadAdapter.formatSpeed(), uploadAdapter.concurrency);
+          // minimal yield — was 40ms artificial delay between files
+        } catch (err) {
+          if (err && err.cancelled) return;
+          failed += 1;
+          finishedCount += 1;
+          uploadAdapter.noteFail();
+          toast((file.name || 'File') + ': ' + (err.message || 'gagal'), '');
+          await sleep(350);
+        }
+      }
+    }
+    const workers = [];
+    for (let w = 0; w < filePool; w++) workers.push(fileWorker());
+    await Promise.all(workers);
+    state.uploading = false;
+    state.activeXhrs = [];
+    state.activeUploadIds = {};
+    if (state.uploadCancelled) {
+      const input = $('#fileInput');
+      if (input) input.value = '';
+      hideProgressSoon();
+      return;
+    }
+    setProgress(100, {
+      done: true,
+      text: doneFiles + ' uploaded' + (failed ? ' . ' + failed + ' failed' : ''),
+      countText: doneFiles + '/' + files.length,
+    });
+    if (doneFiles) {
+      toast(
+        'Uploaded ' + doneFiles + ' file(s)' + (failed ? ' . ' + failed + ' failed' : ''),
+        'success'
+      );
+      Promise.all([loadFiles(), loadTagCloud(true), loadStorage(true), loadVaultStats(true)]).catch(
+        function (err) { toast(err.message); }
+      );
+    } else if (failed) toast('All uploads failed', '');
+    const input = $('#fileInput');
+    if (input) input.value = '';
+    hideProgressSoon();
+  }
+
+  function confirmAction(opts) {
+    opts = opts || {};
+    return new Promise(function (resolve) {
+      const modal = $('#confirmModal');
+      if (!modal) {
+        resolve(window.confirm(opts.message || 'Continue?'));
+        return;
+      }
+      const title = $('#confirmTitle');
+      const msg = $('#confirmMessage');
+      const detail = $('#confirmDetail');
+      const okBtn = $('#confirmOk');
+      const cancelBtn = $('#confirmCancel');
+      const closeBtn = $('#confirmClose');
+      if (title) title.textContent = opts.title || 'Confirm';
+      if (msg) msg.textContent = opts.message || 'Are you sure?';
+      if (detail) {
+        if (opts.detail) {
+          detail.hidden = false;
+          detail.textContent = opts.detail;
+        } else {
+          detail.hidden = true;
+          detail.textContent = '';
+        }
+      }
+      if (okBtn) {
+        okBtn.textContent = opts.okLabel || 'Confirm';
+        okBtn.className = opts.danger === false ? 'btn-primary' : 'btn-danger';
+      }
+      function finish(yes) {
+        closeModal(modal);
+        cleanup();
+        resolve(!!yes);
+      }
+      function onOk() {
+        finish(true);
+      }
+      function onCancel() {
+        finish(false);
+      }
+      function onBackdrop(e) {
+        if (e.target === modal) finish(false);
+      }
+      function onKey(e) {
+        if (e.key === 'Escape') finish(false);
+      }
+      function cleanup() {
+        if (okBtn) okBtn.removeEventListener('click', onOk);
+        if (cancelBtn) cancelBtn.removeEventListener('click', onCancel);
+        if (closeBtn) closeBtn.removeEventListener('click', onCancel);
+        modal.removeEventListener('click', onBackdrop);
+        document.removeEventListener('keydown', onKey);
+      }
+      if (okBtn) okBtn.addEventListener('click', onOk);
+      if (cancelBtn) cancelBtn.addEventListener('click', onCancel);
+      if (closeBtn) closeBtn.addEventListener('click', onCancel);
+      modal.addEventListener('click', onBackdrop);
+      document.addEventListener('keydown', onKey);
+      openModal(modal);
+      if (okBtn) setTimeout(function () { okBtn.focus(); }, 40);
+    });
+  }
+
+  /* WebAuthn helpers (passkey register / reauth) */
+  function b64urlToBuf(s) {
+    const str = String(s || '');
+    const pad = '='.repeat((4 - (str.length % 4)) % 4);
+    const b64 = (str + pad).replace(/-/g, '+').replace(/_/g, '/');
+    const bin = atob(b64);
+    const buf = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+    return buf.buffer;
+  }
+  function bufToB64url(buf) {
+    const bytes = new Uint8Array(buf);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  }
+  function publicKeyCredentialToJSON(cred) {
+    if (!cred) return null;
+    const out = {
+      id: cred.id,
+      rawId: bufToB64url(cred.rawId),
+      type: cred.type,
+      clientExtensionResults: cred.getClientExtensionResults
+        ? cred.getClientExtensionResults()
+        : {},
+      response: {},
+    };
+    if (cred.authenticatorAttachment) {
+      out.authenticatorAttachment = cred.authenticatorAttachment;
+    }
+    const r = cred.response;
+    if (r.attestationObject) {
+      out.response = {
+        clientDataJSON: bufToB64url(r.clientDataJSON),
+        attestationObject: bufToB64url(r.attestationObject),
+      };
+      if (typeof r.getTransports === 'function') {
+        try {
+          out.response.transports = r.getTransports();
+        } catch (e) { /* ignore */ }
+      }
+    } else {
+      out.response = {
+        clientDataJSON: bufToB64url(r.clientDataJSON),
+        authenticatorData: bufToB64url(r.authenticatorData),
+        signature: bufToB64url(r.signature),
+        userHandle: r.userHandle ? bufToB64url(r.userHandle) : null,
+      };
+    }
+    return out;
+  }
+  function prepCreateOptions(optionsJSON) {
+    const o = Object.assign({}, optionsJSON || {});
+    o.challenge = b64urlToBuf(o.challenge);
+    if (o.user && o.user.id) o.user = Object.assign({}, o.user, { id: b64urlToBuf(o.user.id) });
+    if (Array.isArray(o.excludeCredentials)) {
+      o.excludeCredentials = o.excludeCredentials.map(function (c) {
+        return Object.assign({}, c, { id: b64urlToBuf(c.id) });
+      });
+    }
+    return o;
+  }
+  function prioritizeTransportsClient(transports) {
+    if (!Array.isArray(transports) || !transports.length) return ['internal'];
+    const rank = { internal: 0, hybrid: 2, usb: 3, nfc: 4, ble: 5 };
+    const seen = {};
+    return transports
+      .filter(function (t) {
+        if (!t || seen[t]) return false;
+        seen[t] = true;
+        return true;
+      })
+      .slice()
+      .sort(function (a, b) {
+        return (rank[a] != null ? rank[a] : 9) - (rank[b] != null ? rank[b] : 9);
+      });
+  }
+  function prepGetOptions(optionsJSON) {
+    const o = Object.assign({}, optionsJSON || {});
+    o.challenge = b64urlToBuf(o.challenge);
+    if (!Array.isArray(o.hints) || !o.hints.length) {
+      o.hints = ['client-device'];
+    } else if (o.hints.indexOf('client-device') === -1) {
+      o.hints = ['client-device'].concat(o.hints);
+    }
+    if (typeof o.timeout !== 'number' || o.timeout < 15000) {
+      o.timeout = 60000;
+    }
+    if (Array.isArray(o.allowCredentials)) {
+      var phone = false;
+      try {
+        phone =
+          window.matchMedia('(max-width: 900px)').matches ||
+          window.matchMedia('(pointer: coarse)').matches;
+      } catch (_) {}
+      o.allowCredentials = o.allowCredentials.map(function (c) {
+        var transports = prioritizeTransportsClient(c.transports);
+        if (phone) transports = ['internal'];
+        return Object.assign({}, c, {
+          id: b64urlToBuf(c.id),
+          transports: transports,
+        });
+      });
+    }
+    return o;
+  }
+  function webauthnCreate(optionsJSON) {
+    if (!window.PublicKeyCredential || !navigator.credentials) {
+      return Promise.reject(new Error('Browser tidak mendukung passkey'));
+    }
+    const createBody = { publicKey: prepCreateOptions(optionsJSON) };
+    try {
+      const pk = createBody.publicKey;
+      if (pk && (!Array.isArray(pk.hints) || !pk.hints.length)) {
+        pk.hints = ['client-device'];
+      }
+    } catch (_) {}
+    return navigator.credentials
+      .create(createBody)
+      .then(function (cred) {
+        if (!cred) throw new Error('Registrasi dibatalkan');
+        return publicKeyCredentialToJSON(cred);
+      });
+  }
+  function webauthnGet(optionsJSON) {
+    if (!window.PublicKeyCredential || !navigator.credentials) {
+      return Promise.reject(new Error('Browser tidak mendukung passkey'));
+    }
+    return navigator.credentials
+      .get({ publicKey: prepGetOptions(optionsJSON), mediation: 'required' })
+      .then(function (cred) {
+        if (!cred) throw new Error('Verifikasi dibatalkan');
+        return publicKeyCredentialToJSON(cred);
+      });
+  }
+
+  /** Step-up password (+passkey) modal for purge. */
+  function promptReauth() {
+    return new Promise(function (resolve) {
+      const modal = $('#reauthModal');
+      if (!modal) {
+        const password = window.prompt('Password to confirm permanent delete:');
+        if (!password) {
+          resolve(false);
+          return;
+        }
+        api('/api/auth/reauth', { method: 'POST', body: { password: password } })
+          .then(function () {
+            resolve(true);
+          })
+          .catch(function (err) {
+            toast(err.message || 'Reauth failed');
+            resolve(false);
+          });
+        return;
+      }
+      const pass = $('#reauthPassword');
+      const totp = $('#reauthTotp');
+      const totpField = $('#reauthTotpField');
+      const errEl = $('#reauthError');
+      const submit = $('#reauthSubmit');
+      const cancel = $('#reauthCancel');
+      const closeBtn = $('#reauthClose');
+      if (pass) pass.value = '';
+      if (totp) totp.value = '';
+      if (errEl) {
+        errEl.hidden = true;
+        errEl.textContent = '';
+      }
+      api('/api/2fa/status', { timeout: 8000 })
+        .then(function (st) {
+          const mode = st.mode || (st.totpEnabled ? 'totp' : 'none');
+          if (totpField) totpField.hidden = mode !== 'totp';
+        })
+        .catch(function () {
+          if (totpField) totpField.hidden = true;
+        });
+
+      function cleanup() {
+        if (submit) submit.removeEventListener('click', onSubmit);
+        if (cancel) cancel.removeEventListener('click', onCancel);
+        if (closeBtn) closeBtn.removeEventListener('click', onCancel);
+        modal.removeEventListener('click', onBackdrop);
+        document.removeEventListener('keydown', onKey);
+        closeModal(modal);
+      }
+      function onCancel() {
+        cleanup();
+        resolve(false);
+      }
+      function onBackdrop(e) {
+        if (e.target === modal) onCancel();
+      }
+      function onKey(e) {
+        if (e.key === 'Escape') onCancel();
+        if (e.key === 'Enter') onSubmit();
+      }
+      function onSubmit() {
+        if (submit) submit.disabled = true;
+        const body = {
+          password: (pass && pass.value) || '',
+          totp: (totp && totp.value) || '',
+        };
+        function doneOk() {
+          cleanup();
+          if (submit) submit.disabled = false;
+          resolve(true);
+        }
+        function doneErr(err) {
+          if (submit) submit.disabled = false;
+          if (errEl) {
+            errEl.textContent = (err && err.message) || 'Reauth failed';
+            errEl.hidden = false;
+          } else toast((err && err.message) || 'Reauth failed');
+          if (err && err.data && err.data.needTotp && totpField) totpField.hidden = false;
+        }
+        api('/api/auth/reauth', { method: 'POST', body: body })
+          .then(function () {
+            doneOk();
+          })
+          .catch(function (err) {
+            doneErr(err);
+          });
+      }
+      if (submit) submit.addEventListener('click', onSubmit);
+      if (cancel) cancel.addEventListener('click', onCancel);
+      if (closeBtn) closeBtn.addEventListener('click', onCancel);
+      modal.addEventListener('click', onBackdrop);
+      document.addEventListener('keydown', onKey);
+      openModal(modal);
+      setTimeout(function () {
+        if (pass) pass.focus();
+      }, 40);
+    });
+  }
+
+  function apiWithReauth(path, opts) {
+    return api(path, opts).catch(function (err) {
+      if (err && err.data && err.data.reauthRequired) {
+        return promptReauth().then(function (ok) {
+          if (!ok) throw err;
+          return api(path, opts);
+        });
+      }
+      throw err;
+    });
+  }
+
+  function deleteFile(id) {
+    if (!id) return;
+    const item = state.items.find(function (i) {
+      return i.id === id;
+    });
+    const name = item ? item.name : id;
+
+    if (state.kind === 'trash') {
+      confirmAction({
+        title: 'Delete forever',
+        message: 'Permanently delete this file? This cannot be undone.',
+        detail: name,
+        okLabel: 'Delete forever',
+      }).then(function (ok) {
+        if (!ok) return;
+        apiWithReauth('/api/files/' + id + '/purge', { method: 'DELETE' })
+          .then(function () {
+            closeViewer();
+            toast('Permanently deleted', 'success');
+            return loadFiles();
+          })
+          .catch(function (err) {
+            toast(err.message);
+          });
+      });
+      return;
+    }
+
+    confirmAction({
+      title: 'Move to trash',
+      message: 'Move this file to trash? You can restore it within 30 days.',
+      detail: name,
+      okLabel: 'Move to trash',
+    }).then(function (ok) {
+      if (!ok) return;
+      api('/api/files/' + id, { method: 'DELETE' })
+        .then(function () {
+          closeViewer();
+          toast('Moved to trash', 'success');
+          return loadFiles();
+        })
+        .catch(function (err) {
+          toast(err.message);
+        });
+    });
+  }
+
+  function restoreFile(id) {
+    if (!id) return;
+    api('/api/files/' + id + '/restore', { method: 'POST' })
+      .then(function () {
+        toast('Restored', 'success');
+        return loadFiles();
+      })
+      .catch(function (err) {
+        toast(err.message);
+      });
+  }
+
+  // -- Modals helpers ----------------------------------------
+
+  function openModal(el) {
+    if (!el) return;
+    el.removeAttribute('hidden');
+    el.classList.add('is-open');
+    el.setAttribute('aria-hidden', 'false');
+    document.body.style.overflow = 'hidden';
+  }
+  function closeModal(el) {
+    if (!el) return;
+    el.classList.remove('is-open');
+    el.setAttribute('hidden', '');
+    el.setAttribute('aria-hidden', 'true');
+    // Unlock body scroll only if no other open overlays remain
+    const stillOpen = [
+      '#lightbox',
+      '#passwordModal',
+      '#confirmModal',
+      '#totpModal',
+      '#reauthModal',
+      '#actionModal',
+      '#auditModal',
+      '#dupModal',
+    ].some(function (sel) {
+      const m = $(sel);
+      if (!m) return false;
+      if (sel === '#lightbox') return m.classList.contains('is-open') || m.getAttribute('aria-hidden') === 'false';
+      return m.classList.contains('is-open');
+    });
+    if (!stillOpen) document.body.style.overflow = '';
+  }
+
+  function saveTagsForCurrent() {
+    if (!state.current || state.kind === 'trash') return;
+    const raw = (($('#tagInput') || {}).value || '').trim();
+    const tags = raw
+      ? raw
+          .split(/[,;#]+/)
+          .map(function (s) {
+            return s.trim().toLowerCase();
+          })
+          .filter(Boolean)
+      : [];
+    api('/api/files/' + state.current.id + '/tags', {
+      method: 'PATCH',
+      body: { tags: tags },
+    })
+      .then(function (data) {
+        state.current.tags = data.tags || tags;
+        const item = state.items.find(function (i) {
+          return i.id === state.current.id;
+        });
+        if (item) item.tags = state.current.tags;
+        const tagsEl = $('#lightboxTags');
+        if (tagsEl) {
+          tagsEl.innerHTML = (state.current.tags || [])
+            .map(function (t) {
+              return (
+                '<button type="button" class="tag-chip" data-action="filter-tag" data-tag="' +
+                escapeHtml(t) +
+                '">' +
+                escapeHtml(t) +
+                '</button>'
+              );
+            })
+            .join('');
+        }
+        toast('Tags saved', 'success');
+        loadTagCloud();
+        render();
+      })
+      .catch(function (e) {
+        toast(e.message);
+      });
+  }
+
+  // Main library kinds (trash is separate — not in swipe chain)
+  const KIND_SWIPE_ORDER = ['all', 'photo', 'video', 'document'];
+  let kindPaneGeneration = 0;
+  const kindPaneCache = {};
+
+  function kindPaneKey(kind) {
+    return [
+      kind,
+      state.query,
+      state.pinnedOnly ? '1' : '0',
+      state.tagFilter,
+      state.sort || 'newest',
+      String(state.limit),
+    ].join('\u001f');
+  }
+
+  function invalidateKindPaneCache() {
+    kindPaneGeneration += 1;
+    Object.keys(kindPaneCache).forEach(function (key) { delete kindPaneCache[key]; });
+    ['#libraryPanePrev', '#libraryPaneNext'].forEach(function (sel) {
+      const pane = $(sel);
+      if (pane) {
+        pane.innerHTML = '';
+        pane.removeAttribute('data-pane-key');
+      }
+    });
+  }
+
+  function kindPaneHtml(kind, items) {
+    const media = items.filter(function (item) {
+      const mk = itemMediaKind(item);
+      return mk === 'photo' || mk === 'video';
+    });
+    const docs = items.filter(function (item) { return item.kind === 'document'; });
+    if (!items.length) {
+      return (
+        '<div class="empty-state"><h2>' +
+        (kind === 'photo' ? 'NO PHOTOS' : kind === 'video' ? 'NO VIDEOS' : kind === 'document' ? 'NO DOCUMENTS' : 'VAULT EMPTY') +
+        '</h2><p>No files in this category.</p></div>'
+      );
+    }
+    if (kind === 'document') return '<div class="doc-list">' + docsHtml(docs) + '</div>';
+    if (kind === 'photo' || kind === 'video') {
+      return '<div class="media-grid">' + mediaHtml(media, 4) + '</div>';
+    }
+    return (
+      (media.length ? '<div class="media-grid">' + mediaHtml(media, 4) + '</div>' : '') +
+      (docs.length ? '<div class="doc-list">' + docsHtml(docs) + '</div>' : '')
+    );
+  }
+
+  function paintKindPane(pane, kind, entry, generation) {
+    if (!pane || generation !== kindPaneGeneration || state.kind === 'trash') return;
+    if (pane.getAttribute('data-kind') !== kind) return;
+    pane.innerHTML = kindPaneHtml(kind, entry.items);
+    pane.setAttribute('data-pane-key', entry.key);
+    bindThumbLoads(pane);
+  }
+
+  function prefetchKindPane(pane, kind, generation) {
+    if (!kind) {
+      if (pane) {
+        pane.innerHTML = '';
+        pane.removeAttribute('data-kind');
+        pane.removeAttribute('data-pane-key');
+      }
+      return;
+    }
+    const key = kindPaneKey(kind);
+    if (pane) pane.setAttribute('data-kind', kind);
+    const cached = kindPaneCache[key];
+    if (cached && cached.items) {
+      if (pane) paintKindPane(pane, kind, cached, generation);
+      return;
+    }
+    if (cached && cached.promise) {
+      if (pane) {
+        cached.promise.then(function (entry) {
+          if (entry) paintKindPane(pane, kind, entry, generation);
+        });
+      }
+      return;
+    }
+
+    const entry = { key: key, items: null, total: 0, promise: null };
+    kindPaneCache[key] = entry;
+    entry.promise = api(fileListPath(kind, 0), { timeout: 20000 })
+      .then(function (data) {
+        entry.items = data.items || [];
+        entry.total = data.total != null ? data.total : entry.items.length;
+        entry.promise = null;
+        paintKindPane(pane, kind, entry, generation);
+        return entry;
+      })
+      .catch(function (err) {
+        entry.promise = null;
+        if (kindPaneCache[key] === entry) delete kindPaneCache[key];
+        if (pane && !isAbortErr(err)) pane.innerHTML = '';
+        return null;
+      });
+  }
+
+  function prefetchedKind(kind) {
+    const entry = kindPaneCache[kindPaneKey(kind)];
+    return entry && entry.items ? entry : null;
+  }
+
+  /** Sliding amber pill under kind chips — follows finger 1:1 with content drag. */
+  function layoutKindPill(fromKind, toKind, t, opts) {
+    opts = opts || {};
+    const bar = $('#kindFilter');
+    const pill = $('#kindPill');
+    if (!bar || !pill) return;
+    if (state.kind === 'trash') {
+      pill.style.opacity = '0';
+      pill.style.width = '0px';
+      return;
+    }
+    pill.style.opacity = '1';
+    const fromSel = bar.querySelector('.kind-chip[data-kind="' + (fromKind || state.kind) + '"]');
+    const toSel = toKind
+      ? bar.querySelector('.kind-chip[data-kind="' + toKind + '"]')
+      : null;
+    if (!fromSel) return;
+    const target = toSel || fromSel;
+    const prog = clampNum(t == null ? 0 : t, 0, 1);
+
+    // getBoundingClientRect = reliable vs offsetLeft/offsetParent quirks
+    const barRect = bar.getBoundingClientRect();
+    const fromRect = fromSel.getBoundingClientRect();
+    const toRect = target.getBoundingClientRect();
+    const scrollX = bar.scrollLeft || 0;
+    const fromL = fromRect.left - barRect.left + scrollX;
+    const fromW = fromRect.width;
+    const toL = toRect.left - barRect.left + scrollX;
+    const toW = toRect.width;
+    const left = fromL + (toL - fromL) * prog;
+    const width = fromW + (toW - fromW) * prog;
+
+    const dragging = opts.instant || bar.classList.contains('is-pill-dragging');
+    if (dragging) {
+      pill.style.transition = 'none';
+    } else {
+      pill.style.transition = '';
+    }
+    // Use left/width (not transform) so it never fights other transforms
+    pill.style.transform = 'none';
+    pill.style.left = Math.round(left) + 'px';
+    pill.style.width = Math.max(8, Math.round(width)) + 'px';
+  }
+
+  /** Highlight approaching chip label (sharp, no blur) while pill slides. */
+  function setKindChipApproach(towardKind, progress) {
+    const prog = clampNum(progress || 0, 0, 1);
+    $$('.kind-chip').forEach(function (chip) {
+      chip.classList.remove('is-approaching');
+      if (!towardKind || state.kind === 'trash') return;
+      const k = chip.getAttribute('data-kind');
+      // Only mark the destination tab once pill is mostly over it
+      if (k === towardKind && prog > 0.4) chip.classList.add('is-approaching');
+    });
+  }
+
+  function clearKindChipApproach() {
+    $$('.kind-chip').forEach(function (chip) {
+      chip.classList.remove('is-approaching');
+    });
+    const bar = $('#kindFilter');
+    if (bar) bar.classList.remove('is-pill-dragging');
+  }
+
+  function libraryViewportWidth() {
+    const vp = $('#librarySwipeViewport') || $('.panel');
+    const w = vp && vp.clientWidth;
+    return w > 0 ? w : window.innerWidth || 360;
+  }
+
+  function librarySwipeDistance() {
+    const vp = $('#librarySwipeViewport');
+    const gap = vp ? parseFloat(getComputedStyle(vp).getPropertyValue('--library-pane-gap')) : 0;
+    return libraryViewportWidth() + (Number.isFinite(gap) ? Math.max(0, gap) : 0);
+  }
+
+  /**
+   * Translate track by px (0 = rest). Real panes sit on both sides of main,
+   * separated only by the narrow category gutter defined in CSS.
+   */
+  function setLibraryTrackX(px, mode) {
+    const track = $('#librarySwipeTrack');
+    if (!track) return;
+    const x = px || 0;
+    track.classList.toggle('is-finger-drag', mode === 'drag');
+    track.classList.toggle('is-finger-snap', mode === 'snap');
+    if (mode === 'drag') {
+      track.style.transition = 'none';
+    } else if (mode === 'snap') {
+      track.style.transition = '';
+    } else {
+      track.style.transition = 'none';
+    }
+    track.style.transform = 'translate3d(' + Math.round(x) + 'px,0,0)';
+  }
+
+  function resetLibraryTrack(opts) {
+    opts = opts || {};
+    const track = $('#librarySwipeTrack');
+    if (!track) return;
+    track.classList.remove('is-finger-drag', 'is-finger-snap');
+    if (opts.animate && !prefersReducedMotion()) {
+      track.classList.add('is-finger-snap');
+      track.style.transition = '';
+      setLibraryTrackX(0, 'snap');
+      clearTimeout(resetLibraryTrack._t);
+      resetLibraryTrack._t = setTimeout(function () {
+        track.classList.remove('is-finger-snap');
+        track.style.transition = 'none';
+        setLibraryTrackX(0, 'rest');
+      }, 240);
+    } else {
+      track.style.transition = 'none';
+      setLibraryTrackX(0, 'rest');
+    }
+  }
+
+  function updateLibraryPeeks() {
+    const idx = KIND_SWIPE_ORDER.indexOf(state.kind);
+    const prevKind = idx > 0 ? KIND_SWIPE_ORDER[idx - 1] : null;
+    const nextKind =
+      idx >= 0 && idx < KIND_SWIPE_ORDER.length - 1 ? KIND_SWIPE_ORDER[idx + 1] : null;
+    const prevPane = $('#libraryPanePrev');
+    const nextPane = $('#libraryPaneNext');
+    const generation = kindPaneGeneration;
+    prefetchKindPane(prevPane, prevKind, generation);
+    prefetchKindPane(nextPane, nextKind, generation);
+    // Warm the whole swipe chain once, not only the immediate neighbor. This
+    // keeps rapid Photo → Video → Docs swipes continuous as well.
+    KIND_SWIPE_ORDER.forEach(function (kind) {
+      if (kind !== state.kind && kind !== prevKind && kind !== nextKind) {
+        prefetchKindPane(null, kind, generation);
+      }
+    });
+  }
+
+  const SORT_LABELS = {
+    newest: 'Newest',
+    oldest: 'Oldest',
+    name: 'Name A-Z',
+    name_desc: 'Name Z-A',
+    largest: 'Largest',
+    smallest: 'Smallest',
+  };
+
+  function syncSortUi() {
+    const value = state.sort || 'newest';
+    const label = $('#sortLabel');
+    if (label) label.textContent = SORT_LABELS[value] || SORT_LABELS.newest;
+    $$('.sort-option').forEach(function (opt) {
+      const on = opt.getAttribute('data-value') === value;
+      opt.classList.toggle('is-active', on);
+      opt.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+  }
+
+  function setSortDropdownOpen(open) {
+    const dd = $('#sortDropdown');
+    const trigger = $('#sortTrigger');
+    if (!dd || !trigger) return;
+    dd.classList.toggle('is-open', !!open);
+    trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+
+  function applySortValue(value, opts) {
+    opts = opts || {};
+    const next = value || 'newest';
+    if (!SORT_LABELS[next]) return;
+    if (!opts.force && state.sort === next) {
+      setSortDropdownOpen(false);
+      return;
+    }
+    state.sort = next;
+    try {
+      localStorage.setItem('vraxtal_sort', state.sort);
+    } catch (e) { /* ignore */ }
+    syncSortUi();
+    setSortDropdownOpen(false);
+    loadFiles().catch(function (err) {
+      toast(err.message);
+    });
+  }
+
+  function bindSortDropdown() {
+    const dd = $('#sortDropdown');
+    const trigger = $('#sortTrigger');
+    const menu = $('#sortMenu');
+    if (!dd || !trigger || !menu) return;
+
+    syncSortUi();
+
+    trigger.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      setSortDropdownOpen(!dd.classList.contains('is-open'));
+    });
+
+    menu.addEventListener('click', function (e) {
+      const opt = e.target && e.target.closest ? e.target.closest('.sort-option') : null;
+      if (!opt || !menu.contains(opt)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      applySortValue(opt.getAttribute('data-value') || 'newest');
+    });
+
+    document.addEventListener(
+      'click',
+      function (e) {
+        if (!dd.classList.contains('is-open')) return;
+        if (dd.contains(e.target)) return;
+        setSortDropdownOpen(false);
+      },
+      true
+    );
+
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && dd.classList.contains('is-open')) {
+        setSortDropdownOpen(false);
+        try {
+          trigger.focus({ preventScroll: true });
+        } catch (_) {
+          trigger.focus();
+        }
+      }
+    });
+
+    // Close when scrolling the page so the menu doesn't float away on mobile
+    window.addEventListener(
+      'scroll',
+      function () {
+        if (dd.classList.contains('is-open')) setSortDropdownOpen(false);
+      },
+      { passive: true }
+    );
+  }
+
+  function syncKindUi(opts) {
+    opts = opts || {};
+    $$('.kind-chip').forEach(function (t) {
+      const on = t.getAttribute('data-kind') === state.kind;
+      t.classList.toggle('active', on);
+      t.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    clearKindChipApproach();
+    const trashBtn = $('#trashSidebarBtn');
+    if (trashBtn) trashBtn.classList.toggle('is-active-tool', state.kind === 'trash');
+    $$('.bottom-nav-item[data-bottom-kind]').forEach(function (item) {
+      const active = item.getAttribute('data-bottom-kind') === state.kind && !state.pinnedOnly;
+      item.classList.toggle('is-active', active);
+    });
+    if (!opts.deferPanes) updateLibraryPeeks();
+    resetLibraryTrack();
+    // Pill after layout paint (chip widths may settle)
+    requestAnimationFrame(function () {
+      layoutKindPill(state.kind, state.kind, 0);
+    });
+  }
+
+  /**
+   * Drop previous kind's DOM immediately so Photo→Video (etc.) never flashes
+   * the old grid under a slide animation while the API is in flight.
+   */
+  function prepareKindSurface() {
+    const grid = $('#mediaGrid');
+    const list = $('#docList');
+    const panel = $('.panel');
+    if (panel) panel.classList.remove('kind-slide-next', 'kind-slide-prev');
+    [grid, list].forEach(function (el) {
+      if (!el) return;
+      el.classList.remove('kind-slide-next', 'kind-slide-prev');
+    });
+    if (grid) {
+      grid.classList.remove('hidden');
+      grid.innerHTML =
+        '<div class="library-pending" aria-busy="true" aria-live="polite">' +
+        '<span class="library-pending-dot"></span>' +
+        '<span class="library-pending-dot"></span>' +
+        '<span class="library-pending-dot"></span>' +
+        '</div>';
+    }
+    if (list) {
+      list.classList.add('hidden');
+      list.innerHTML = '';
+    }
+    const mark = function (sel) {
+      const el = $(sel);
+      if (el) el.textContent = 'LOADING…';
+    };
+    mark('#metaCount');
+    mark('#metaCountTop');
+  }
+
+  function playKindSlide(dir) {
+    // Animate only the visible library surface (after new content is painted)
+    const grid = $('#mediaGrid');
+    const list = $('#docList');
+    let el = null;
+    if (grid && !grid.classList.contains('hidden')) el = grid;
+    else if (list && !list.classList.contains('hidden')) el = list;
+    else el = grid || list;
+    if (!el) return;
+    el.classList.remove('kind-slide-next', 'kind-slide-prev');
+    void el.offsetWidth;
+    el.classList.add(dir > 0 ? 'kind-slide-next' : 'kind-slide-prev');
+    clearTimeout(playKindSlide._t);
+    playKindSlide._t = setTimeout(function () {
+      el.classList.remove('kind-slide-next', 'kind-slide-prev');
+    }, 280);
+  }
+
+  function shiftKindBySwipe(dir) {
+    // dir +1 = swipe left → next kind; dir -1 = swipe right → prev kind
+    if (state.kind === 'trash') return Promise.resolve();
+    const idx = KIND_SWIPE_ORDER.indexOf(state.kind);
+    const cur = idx < 0 ? 0 : idx;
+    const next = cur + dir;
+    if (next < 0 || next >= KIND_SWIPE_ORDER.length) return Promise.resolve();
+    try {
+      if (navigator.vibrate) navigator.vibrate(8);
+    } catch (e) { /* ignore */ }
+    return setKind(KIND_SWIPE_ORDER[next], { force: true, slideDir: dir });
+  }
+
+  function setKind(kind, opts) {
+    opts = opts || {};
+    const next = kind || 'all';
+    if (!opts.force && state.kind === next) return Promise.resolve();
+    const prev = state.kind;
+    const prefetched = next === 'trash' || prev === next ? null : prefetchedKind(next);
+    state.kind = next;
+    state.selected = {};
+    if (next === 'trash') {
+      state.tagFilter = '';
+      state.query = '';
+      state.pinnedOnly = false;
+      state.smartFilter = '';
+      syncSearchUi();
+      syncSmartUi();
+    }
+    // During a committed swipe, the destination neighbor is still on screen.
+    // Do not recycle it for the next category until main has adopted its data.
+    syncKindUi({ deferPanes: true });
+    updateBulkBar();
+    if (opts.closeSidebar && !isDesktopSidebar()) closeSidebar();
+
+    // Chip tap: infer slide direction when moving along All→Photo→Video→Docs
+    let slideDir = opts.slideDir || 0;
+    if (!slideDir && prev !== next && prev !== 'trash' && next !== 'trash') {
+      const a = KIND_SWIPE_ORDER.indexOf(prev);
+      const b = KIND_SWIPE_ORDER.indexOf(next);
+      if (a >= 0 && b >= 0 && a !== b) slideDir = b > a ? 1 : -1;
+    }
+
+    if (prefetched) {
+      // Adopt the already-painted first page synchronously. This keeps the pane
+      // that followed the finger visible instead of replacing it with LOADING….
+      state.loadGen += 1;
+      if (state.listAbort) {
+        try { state.listAbort.abort(); } catch (e) { /* ignore */ }
+      }
+      state.listAbort = null;
+      state.items = prefetched.items.slice();
+      state.total = prefetched.total;
+      state.offset = state.items.length;
+      state.hasMore = state.offset < state.total && state.items.length > 0;
+      updateMeta();
+      render();
+      resetLibraryTrack();
+      updateLibraryPeeks();
+      return Promise.resolve();
+    }
+
+    // Clear old kind immediately (prevents previous-page glitch)
+    prepareKindSurface();
+    try {
+      window.scrollTo(0, 0);
+    } catch (e) { /* ignore */ }
+
+    return loadFiles()
+      .then(function () {
+        if (slideDir) playKindSlide(slideDir);
+      })
+      .catch(function (e) {
+        if (isAbortErr(e)) return;
+        toast(e.message);
+        renderLoadError(e);
+      });
+  }
+
+  function loadVaultStats() {
+    if (auxRequests.status) return auxRequests.status;
+    const request = api('/api/status', { timeout: 12000 })
+      .then(function (data) {
+        state.runtimeStatus = data || null;
+        updateServerCenter();
+        state.counts = data.counts || state.counts;
+        const c = state.counts;
+        const set = function (id, n) {
+          const el = $(id);
+          if (!el) return;
+          el.textContent = n != null ? String(n) : '-';
+          // Audit UI: angka nol di grid statistik ~40% opacity
+          const cell = el.closest('.stat-cell');
+          if (cell) {
+            if (n != null && Number(n) === 0) cell.classList.add('is-zero');
+            else cell.classList.remove('is-zero');
+          }
+        };
+        set('#statPhotos', c.photos);
+        set('#statVideos', c.videos);
+        set('#statDocs', c.documents);
+        set('#statTrash', c.trash);
+        const badge = $('#trashBadge');
+        if (badge) {
+          if (c.trash > 0) {
+            badge.hidden = false;
+            badge.textContent = c.trash > 99 ? '99+' : String(c.trash);
+          } else {
+            badge.hidden = true;
+          }
+        }
+        const dot = $('#statEncDot');
+        const lab = $('#statEncLabel');
+        if (dot && lab) {
+          if (data.encryptionUnlocked) {
+            dot.className = 'stat-dot is-ok';
+            lab.textContent = 'Encryption unlocked';
+          } else if (data.encryptionAtRest) {
+            dot.className = 'stat-dot is-warn';
+            lab.textContent = 'Encrypted . locked';
+          } else {
+            dot.className = 'stat-dot is-bad';
+            lab.textContent = 'No encryption key';
+          }
+        }
+        const heroEncryption = $('#heroEncryptionStatus');
+        if (heroEncryption) {
+          heroEncryption.className = 'security-chip';
+          if (data.encryptionUnlocked) {
+            heroEncryption.classList.add('is-success');
+            heroEncryption.innerHTML = '<span class="chip-dot"></span>AES-256-GCM aktif';
+          } else if (data.encryptionAtRest) {
+            heroEncryption.classList.add('is-warning');
+            heroEncryption.innerHTML = '<span class="chip-dot"></span>Vault terkunci';
+          } else {
+            heroEncryption.innerHTML = '<span class="chip-dot"></span>Enkripsi tidak tersedia';
+          }
+        }
+        const heroBackup = $('#heroBackupStatus');
+        if (heroBackup) {
+          heroBackup.className = 'security-chip ' + (data.backupWarning ? 'is-warning' : 'is-success');
+          heroBackup.innerHTML = data.lastBackupAt
+            ? '<span class="chip-dot"></span>Backup ' + Math.round(Number(data.backupAgeHours) || 0) + 'j lalu'
+            : '<span class="chip-dot"></span>Backup belum terdeteksi';
+        }
+        // FITUR-03: backup age warning
+        let backupEl = $('#backupAgeWarn');
+        if (!backupEl) {
+          const host = $('#statStatus') || $('#storageAlert') || document.querySelector('.sidebar-footer');
+          if (host) {
+            backupEl = document.createElement('p');
+            backupEl.id = 'backupAgeWarn';
+            backupEl.className = 'storage-alert';
+            backupEl.hidden = true;
+            host.parentNode && host.parentNode.insertBefore(backupEl, host.nextSibling);
+          }
+        }
+        if (backupEl) {
+          if (data.backupWarning) {
+            backupEl.hidden = false;
+            backupEl.textContent = data.lastBackupAt
+              ? 'Backup last: ' +
+                Math.round(data.backupAgeHours || 0) +
+                'h ago — consider running backup'
+              : 'No backup detected on server';
+          } else {
+            backupEl.hidden = true;
+            backupEl.textContent = '';
+          }
+        }
+      })
+      .catch(function () {
+        /* optional */
+      })
+      .finally(function () {
+        if (auxRequests.status === request) auxRequests.status = null;
+      });
+    auxRequests.status = request;
+    return request;
+  }
+
+  function applyDensity() {
+    // Density toggle removed — always comfortable grid
+    state.density = 'comfortable';
+    document.body.classList.remove('density-compact');
+  }
+
+  function copyPlainText(value) {
+    const text = String(value || '');
+    if (!text) return Promise.reject(new Error('Tidak ada teks untuk disalin'));
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text);
+    }
+    return new Promise(function (resolve, reject) {
+      const field = document.createElement('textarea');
+      field.value = text;
+      field.setAttribute('readonly', '');
+      field.style.position = 'fixed';
+      field.style.opacity = '0';
+      document.body.appendChild(field);
+      field.select();
+      try {
+        if (!document.execCommand('copy')) throw new Error('Copy ditolak browser');
+        resolve();
+      } catch (err) {
+        reject(err);
+      } finally {
+        field.remove();
+      }
+    });
+  }
+
+  function refreshServerCenter() {
+    const service = $('#serverServiceStatus');
+    const error = $('#serverModalError');
+    const button = $('#serverRefreshBtn');
+    if (service) service.textContent = 'Memeriksa...';
+    if (error) {
+      error.hidden = true;
+      error.textContent = '';
+    }
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'Memeriksa...';
+    }
+    return api('/api/ping', { timeout: 8000 })
+      .then(function (ping) {
+        if (!ping || !ping.ok) throw new Error('Service tidak merespons');
+        if (service) service.textContent = 'Online';
+        return Promise.all([loadVaultStats(), loadStorage(true)]);
+      })
+      .then(function () {
+        updateServerCenter();
+        toast('Koneksi server sehat', 'success');
+      })
+      .catch(function (err) {
+        if (service) service.textContent = 'Tidak terhubung';
+        if (error) {
+          error.hidden = false;
+          error.textContent = (err && err.message) || 'Gagal memeriksa server';
+        }
+      })
+      .finally(function () {
+        if (button) {
+          button.disabled = false;
+          button.textContent = 'Tes koneksi';
+        }
+      });
+  }
+
+  function openServerCenter() {
+    const modal = $('#serverModal');
+    if (!modal) return;
+    updateServerCenter();
+    openModal(modal);
+    refreshServerCenter();
+  }
+
+  function lockCurrentVaultSession() {
+    return api('/api/logout', { method: 'POST', timeout: 8000 })
+      .catch(function () {})
+      .then(function () {
+        window.location.replace('/');
+      });
+  }
+
+  // -- Events ------------------------------------------------
+
+  function onReady() {
+    closeViewer();
+    installMediaDownloadGuards();
+    applyDensity();
+
+    // Mark installed PWA (CSS only — no extra scroll listeners / no reload)
+    try {
+      if (
+        (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+        (window.navigator && window.navigator.standalone === true)
+      ) {
+        document.documentElement.classList.add('is-standalone');
+      }
+    } catch (e) { /* ignore */ }
+
+    // Portrait lock: native API (PWA) + CSS force so layout never becomes landscape
+    (function lockPortraitMode() {
+      var lockPromise = null;
+      function isPhoneLike() {
+        try {
+          if (window.matchMedia('(pointer: fine) and (min-width: 901px)').matches) return false;
+          return (
+            window.matchMedia('(max-width: 900px)').matches ||
+            window.matchMedia('(pointer: coarse)').matches ||
+            Math.min(window.innerWidth, window.innerHeight) <= 520
+          );
+        } catch (e) {
+          return Math.min(window.innerWidth, window.innerHeight) <= 520;
+        }
+      }
+      function isLandscape() {
+        return window.innerWidth > window.innerHeight;
+      }
+      function tryNativeLock() {
+        if (!isPhoneLike()) return Promise.resolve(false);
+        try {
+          var o = screen.orientation || screen.mozOrientation || screen.msOrientation;
+          if (o && typeof o.lock === 'function') {
+            if (lockPromise) return lockPromise;
+            lockPromise = o
+              .lock('portrait')
+              .then(function () {
+                lockPromise = null;
+                return true;
+              })
+              .catch(function () {
+                lockPromise = null;
+                try {
+                  return o.lock('portrait-primary').then(
+                    function () {
+                      return true;
+                    },
+                    function () {
+                      return false;
+                    }
+                  );
+                } catch (e2) {
+                  return false;
+                }
+              });
+            return lockPromise;
+          }
+        } catch (e) { /* ignore */ }
+        return Promise.resolve(false);
+      }
+      function clearCssLock() {
+        document.documentElement.classList.remove('portrait-css-lock');
+        document.body.classList.remove('portrait-css-lock-body');
+        document.body.style.removeProperty('--portrait-w');
+        document.body.style.removeProperty('--portrait-h');
+      }
+      function applyCssLock() {
+        if (!isPhoneLike() || !isLandscape()) {
+          clearCssLock();
+          return;
+        }
+        var shortSide = window.innerHeight;
+        var longSide = window.innerWidth;
+        document.documentElement.classList.add('portrait-css-lock');
+        document.body.classList.add('portrait-css-lock-body');
+        document.body.style.setProperty('--portrait-w', shortSide + 'px');
+        document.body.style.setProperty('--portrait-h', longSide + 'px');
+      }
+      function sync() {
+        tryNativeLock().then(function (locked) {
+          if (isPhoneLike() && isLandscape()) applyCssLock();
+          else clearCssLock();
+          var gate = document.getElementById('portraitLockGate');
+          if (gate) {
+            gate.hidden = true;
+            gate.setAttribute('aria-hidden', 'true');
+          }
+          document.documentElement.classList.remove('is-landscape-blocked');
+          if (locked) {
+            setTimeout(function () {
+              if (!isLandscape()) clearCssLock();
+            }, 200);
+          }
+        });
+      }
+      sync();
+      window.addEventListener('orientationchange', function () {
+        setTimeout(sync, 50);
+        setTimeout(sync, 250);
+        setTimeout(sync, 600);
+      });
+      window.addEventListener(
+        'resize',
+        function () {
+          setTimeout(sync, 50);
+        },
+        { passive: true }
+      );
+      document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'visible') sync();
+      });
+      ['touchstart', 'pointerdown', 'click'].forEach(function (ev) {
+        document.addEventListener(
+          ev,
+          function () {
+            tryNativeLock();
+            if (isPhoneLike() && isLandscape()) applyCssLock();
+          },
+          { passive: true, capture: true }
+        );
+      });
+    })();
+
+    // PWA shell (network-first SW — keep light)
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker
+        .register('/sw.js', { scope: '/' })
+        .then(function (reg) {
+          if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+        })
+        .catch(function () {});
+    }
+
+    // Type filter chips (toolbar)
+    $$('.kind-chip').forEach(function (tab) {
+      tab.addEventListener('click', function () {
+        setKind(tab.getAttribute('data-kind') || 'all', { force: true });
+      });
+    });
+    syncKindUi();
+
+    // Mobile: show media card filename only while that card is touched
+    (function bindMediaCardTouchInfo() {
+      let openCard = null;
+      let hideTimer = null;
+      function isFinePointer() {
+        try {
+          return window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+        } catch (e) {
+          return false;
+        }
+      }
+      function clearOpen() {
+        if (openCard) {
+          openCard.classList.remove('is-info-open');
+          openCard = null;
+        }
+      }
+      document.addEventListener(
+        'touchstart',
+        function (e) {
+          if (isFinePointer()) return;
+          if (hideTimer) {
+            clearTimeout(hideTimer);
+            hideTimer = null;
+          }
+          const card = e.target.closest && e.target.closest('.media-card');
+          if (openCard && openCard !== card) clearOpen();
+          if (!card) {
+            clearOpen();
+            return;
+          }
+          // Don't fight the actions button hit target styling
+          if (e.target.closest && e.target.closest('.card-actions-btn')) return;
+          card.classList.add('is-info-open');
+          openCard = card;
+        },
+        { passive: true }
+      );
+      function scheduleHide() {
+        if (!openCard) return;
+        if (hideTimer) clearTimeout(hideTimer);
+        // Brief linger so name is readable after finger lifts
+        hideTimer = setTimeout(function () {
+          clearOpen();
+          hideTimer = null;
+        }, 900);
+      }
+      document.addEventListener('touchend', scheduleHide, { passive: true });
+      document.addEventListener('touchcancel', function () {
+        if (hideTimer) clearTimeout(hideTimer);
+        hideTimer = null;
+        clearOpen();
+      }, { passive: true });
+    })();
+
+    // Search
+    (function bindSearch() {
+      const input = $('#searchInput');
+      const clear = $('#searchClear');
+      if (!input) return;
+      let debounceTimer = null;
+      const run = function () {
+        searchFiles(input.value);
+      };
+      input.addEventListener('input', function () {
+        if (clear) clear.hidden = !String(input.value || '').trim();
+        clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(run, 280);
+      });
+      input.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          clearTimeout(debounceTimer);
+          run();
+        } else if (e.key === 'Escape' && input.value) {
+          e.preventDefault();
+          input.value = '';
+          if (clear) clear.hidden = true;
+          clearTimeout(debounceTimer);
+          run();
+        }
+      });
+      if (clear) {
+        clear.addEventListener('click', function () {
+          input.value = '';
+          clear.hidden = true;
+          clearTimeout(debounceTimer);
+          searchFiles('');
+          input.focus();
+        });
+      }
+      syncSearchUi();
+    })();
+
+    // Upload pause / cancel
+    const uploadPause = $('#uploadPause');
+    if (uploadPause) {
+      uploadPause.addEventListener('click', function () {
+        if (!state.uploading) return;
+        setUploadPaused(!state.uploadPaused);
+      });
+    }
+    const uploadCancel = $('#uploadCancel');
+    if (uploadCancel) {
+      uploadCancel.addEventListener('click', function () {
+        if (!state.uploading) return;
+        cancelUploadBatch();
+        toast('Upload cancelled');
+      });
+    }
+
+    // Sidebar open/close (mobile drawer + desktop collapsible)
+    // Option A: hamburger icon (always works)
+    const sidebarToggle = $('#sidebarToggle');
+    if (sidebarToggle) {
+      sidebarToggle.addEventListener('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleSidebar();
+      });
+    }
+    const sidebarClose = $('#sidebarClose');
+    if (sidebarClose) {
+      sidebarClose.addEventListener('click', function (e) {
+        e.preventDefault();
+        closeSidebar();
+      });
+    }
+    const sidebarBackdrop = $('#sidebarBackdrop');
+    if (sidebarBackdrop) {
+      sidebarBackdrop.addEventListener('click', function () {
+        closeSidebar();
+      });
+    }
+
+    // Option B: mobile drawer — finger-follow open/close (Grok-style)
+    (function bindSidebarSwipe() {
+      let startX = 0;
+      let startY = 0;
+      let lastX = 0;
+      let lastT = 0;
+      let tracking = false;
+      let locked = false; // true once horizontal intent confirmed
+      let axis = null; // null | 'h' | 'v'
+      let mode = null; // 'open' | 'close'
+      let baseProgress = 0; // 0 closed → 1 open
+      let curProgress = 0;
+      let velocity = 0; // px/ms
+
+      function anyModalOpen() {
+        return [
+          '#lightbox',
+          '#passwordModal',
+          '#confirmModal',
+          '#totpModal',
+          '#reauthModal',
+          '#actionModal',
+          '#auditModal',
+          '#dupModal',
+        ].some(function (sel) {
+          const el = $(sel);
+          return (
+            el &&
+            (el.classList.contains('is-open') ||
+              (sel === '#lightbox' && el.getAttribute('aria-hidden') === 'false'))
+          );
+        });
+      }
+
+      function swipeBlocked(target) {
+        if (!target) return true;
+        if (isEditableTarget(target)) return true;
+        if (typeof target.closest !== 'function') return false;
+        return !!(
+          target.closest('#lightbox') ||
+          target.closest('.modal-backdrop') ||
+          target.closest('.pwa-install') ||
+          target.closest('video, iframe')
+        );
+      }
+
+      function applyProgress(p) {
+        p = clampNum(p, 0, 1);
+        curProgress = p;
+        const sb = $('#sidebar');
+        const bd = $('#sidebarBackdrop');
+        if (!sb) return;
+        const w = sidebarPixelWidth();
+        const x = (p - 1) * w;
+        sb.classList.add('is-dragging');
+        sb.style.transform = 'translate3d(' + x + 'px,0,0)';
+        if (bd) {
+          bd.classList.add('is-dragging');
+          bd.removeAttribute('hidden');
+          bd.setAttribute('aria-hidden', p < 0.02 ? 'true' : 'false');
+          bd.style.visibility = 'visible';
+          // Match CSS backdrop max opacity ~0.5
+          bd.style.opacity = String(p * 0.5);
+          bd.style.pointerEvents = p > 0.05 ? 'auto' : 'none';
+        }
+        document.body.classList.toggle('is-h-dragging', locked);
+      }
+
+      function clearDragStyles() {
+        const sb = $('#sidebar');
+        const bd = $('#sidebarBackdrop');
+        if (sb) {
+          sb.classList.remove('is-dragging');
+          sb.style.transform = '';
+        }
+        if (bd) {
+          bd.classList.remove('is-dragging');
+          bd.style.opacity = '';
+          bd.style.visibility = '';
+          bd.style.pointerEvents = '';
+        }
+        document.body.classList.remove('is-h-dragging');
+      }
+
+      function finish(open) {
+        clearDragStyles();
+        if (open) openSidebar();
+        else closeSidebar();
+      }
+
+      function resetTrack() {
+        tracking = false;
+        locked = false;
+        axis = null;
+        mode = null;
+        velocity = 0;
+      }
+
+      document.addEventListener(
+        'touchstart',
+        function (e) {
+          if (isDesktopSidebar()) return;
+          if (!e.touches || e.touches.length !== 1) return;
+          if (anyModalOpen()) return;
+          if (swipeBlocked(e.target)) return;
+          const sb = $('#sidebar');
+          if (!sb) return;
+
+          const x = e.touches[0].clientX;
+          const y = e.touches[0].clientY;
+          const open = sb.classList.contains('is-open');
+
+          if (!open) {
+            if (!isInSidebarOpenZoneX(x)) return;
+            mode = 'open';
+            baseProgress = 0;
+          } else {
+            // Close: start on drawer, backdrop, or anywhere (user often swipes content left)
+            mode = 'close';
+            baseProgress = 1;
+          }
+
+          tracking = true;
+          locked = false;
+          axis = null;
+          startX = lastX = x;
+          startY = y;
+          lastT = Date.now();
+          velocity = 0;
+          curProgress = baseProgress;
+        },
+        { passive: true }
+      );
+
+      document.addEventListener(
+        'touchmove',
+        function (e) {
+          if (!tracking || isDesktopSidebar()) return;
+          if (!e.touches || e.touches.length !== 1) return;
+          const x = e.touches[0].clientX;
+          const y = e.touches[0].clientY;
+          const dx = x - startX;
+          const dy = y - startY;
+          const absX = Math.abs(dx);
+          const absY = Math.abs(dy);
+
+          if (!axis) {
+            if (absX < 8 && absY < 8) return;
+            // Decide axis once — vertical → abandon (let page scroll)
+            if (absY > absX * 1.05) {
+              axis = 'v';
+              tracking = false;
+              return;
+            }
+            if (absX > absY * 1.05) {
+              axis = 'h';
+              locked = true;
+              // Reduced motion: no live follow; still commit on end
+              if (!prefersReducedMotion()) applyProgress(baseProgress);
+            } else {
+              return;
+            }
+          }
+          if (axis !== 'h') return;
+
+          // Steal gesture from browser once horizontal
+          if (e.cancelable) e.preventDefault();
+
+          const now = Date.now();
+          const dt = Math.max(1, now - lastT);
+          velocity = (x - lastX) / dt;
+          lastX = x;
+          lastT = now;
+
+          if (prefersReducedMotion()) return;
+
+          const w = sidebarPixelWidth();
+          let p = baseProgress + dx / w;
+          p = clampNum(p, 0, 1);
+          applyProgress(p);
+        },
+        { passive: false }
+      );
+
+      function onEnd(e) {
+        if (!tracking && !locked) {
+          resetTrack();
+          return;
+        }
+        const wasLocked = locked;
+        const t = e && e.changedTouches && e.changedTouches[0];
+        const dx = t ? t.clientX - startX : 0;
+        const absX = Math.abs(dx);
+        const w = sidebarPixelWidth();
+        const flick = Math.abs(velocity) > 0.45; // px/ms ≈ 450px/s
+
+        tracking = false;
+
+        if (!wasLocked || axis !== 'h') {
+          clearDragStyles();
+          // Keep open/closed as before if we never committed horizontal
+          const sb = $('#sidebar');
+          if (sb && sb.classList.contains('is-open')) {
+            /* already open via class */
+          }
+          resetTrack();
+          return;
+        }
+
+        let open;
+        if (flick) {
+          // velocity > 0 = finger right → open; < 0 → close
+          open = velocity > 0;
+        } else if (absX < 12) {
+          // tiny movement → snap back to start
+          open = baseProgress >= 0.5;
+        } else {
+          // progress threshold (~35% of drawer width)
+          open = curProgress >= 0.35 || (mode === 'open' && dx > w * 0.28);
+          if (mode === 'close' && dx > -w * 0.28 && curProgress > 0.65) open = true;
+          if (mode === 'close' && dx < -w * 0.28) open = false;
+        }
+
+        finish(!!open);
+        resetTrack();
+      }
+
+      document.addEventListener('touchend', onEnd, { passive: true });
+      document.addEventListener(
+        'touchcancel',
+        function () {
+          if (!tracking && !locked) {
+            resetTrack();
+            return;
+          }
+          // Cancel → snap back to start state
+          finish(baseProgress >= 0.5);
+          resetTrack();
+        },
+        { passive: true }
+      );
+    })();
+    let resizeTimer;
+    window.addEventListener(
+      'resize',
+      function () {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(function () {
+          applySidebarForViewport();
+        }, 120);
+      },
+      { passive: true }
+    );
+    applySidebarForViewport();
+
+    // Swipe left/right on library → All ↔ Photo ↔ Video ↔ Docs
+    // Finger-follow: 3-pane track (real prefetched neighbors) + sliding kind pill
+    (function bindKindSwipe() {
+      let startX = 0;
+      let startY = 0;
+      let lastX = 0;
+      let lastT = 0;
+      let tracking = false;
+      let locked = false;
+      let axis = null;
+      let inSidebarOpenZone = false;
+      let dragDx = 0;
+      let velocity = 0;
+      let lastAt = 0;
+      const COOLDOWN_MS = 320;
+
+      function blocked(target) {
+        if (!target) return true;
+        if (isEditableTarget(target)) return true;
+        if (typeof target.closest !== 'function') return false;
+        return !!(
+          target.closest('#lightbox') ||
+          target.closest('.modal-backdrop') ||
+          target.closest('#sidebar') ||
+          target.closest('#sidebarBackdrop') ||
+          target.closest('.kind-filter') ||
+          target.closest('.sort-dropdown') ||
+          target.closest('#searchRow') ||
+          target.closest('#bulkBar') ||
+          target.closest('#uploadProgress') ||
+          target.closest('video, iframe, textarea, select')
+        );
+      }
+
+      function anyOverlayOpen() {
+        const sb = $('#sidebar');
+        if (sb && sb.classList.contains('is-open')) return true;
+        return [
+          '#lightbox',
+          '#passwordModal',
+          '#confirmModal',
+          '#totpModal',
+          '#reauthModal',
+          '#actionModal',
+          '#auditModal',
+          '#dupModal',
+        ].some(function (sel) {
+          const el = $(sel);
+          return (
+            el &&
+            (el.classList.contains('is-open') ||
+              (sel === '#lightbox' && el.getAttribute('aria-hidden') === 'false'))
+          );
+        });
+      }
+
+      function kindCanGo(dir) {
+        if (state.kind === 'trash') return false;
+        const idx = KIND_SWIPE_ORDER.indexOf(state.kind);
+        const cur = idx < 0 ? 0 : idx;
+        const next = cur + dir;
+        return next >= 0 && next < KIND_SWIPE_ORDER.length;
+      }
+
+      function neighborKind(dir) {
+        const idx = KIND_SWIPE_ORDER.indexOf(state.kind);
+        const cur = idx < 0 ? 0 : idx;
+        const n = cur + dir;
+        if (n < 0 || n >= KIND_SWIPE_ORDER.length) return null;
+        return KIND_SWIPE_ORDER[n];
+      }
+
+      function applyDrag(dx) {
+        let use = dx;
+        // Rubber-band at ends
+        if (dx > 0 && !kindCanGo(-1)) use = dx * 0.22;
+        if (dx < 0 && !kindCanGo(1)) use = dx * 0.22;
+        dragDx = use;
+
+        const w = librarySwipeDistance();
+        // Progress 0..1 maps content drag → pill travel (1:1 with finger)
+        const progress = clampNum(Math.abs(use) / Math.max(1, w), 0, 1);
+        // finger left (use<0) → next (+1); finger right → prev (-1)
+        const dir = use < -2 ? 1 : use > 2 ? -1 : 0;
+        const toward = dir ? neighborKind(dir) : null;
+
+        // 1) Content track follows finger
+        if (!prefersReducedMotion()) {
+          setLibraryTrackX(use, 'drag');
+        }
+        // 2) The prefetched pane beside main is revealed by this same transform.
+        document.body.classList.add('is-h-dragging');
+
+        // 3) Tab pill follows the SAME progress as content (yellow circle was stuck before)
+        const bar = $('#kindFilter');
+        if (bar) bar.classList.add('is-pill-dragging');
+        if (toward) {
+          layoutKindPill(state.kind, toward, progress, { instant: true });
+          setKindChipApproach(toward, progress);
+        } else {
+          layoutKindPill(state.kind, state.kind, 0, { instant: true });
+          setKindChipApproach(null, 0);
+        }
+      }
+
+      function clearDrag(opts) {
+        opts = opts || {};
+        document.body.classList.remove('is-h-dragging');
+        clearKindChipApproach();
+        if (opts.snapBack && !prefersReducedMotion()) {
+          resetLibraryTrack({ animate: true });
+          layoutKindPill(state.kind, state.kind, 0);
+        } else {
+          resetLibraryTrack();
+          layoutKindPill(state.kind, state.kind, 0, { instant: true });
+        }
+      }
+
+      function commitDir(dir) {
+        const w = librarySwipeDistance();
+        // Slide until the real adjacent pane occupies the viewport.
+        const outPx = dir > 0 ? -w : w;
+        const toward = neighborKind(dir);
+        document.body.classList.remove('is-h-dragging');
+
+        if (!prefersReducedMotion()) {
+          const track = $('#librarySwipeTrack');
+          if (track) {
+            track.classList.remove('is-finger-drag');
+            track.classList.add('is-finger-snap');
+            track.style.transition = '';
+            setLibraryTrackX(outPx, 'snap');
+          }
+          if (toward) {
+            const bar = $('#kindFilter');
+            if (bar) {
+              bar.classList.add('is-pill-dragging');
+              layoutKindPill(state.kind, toward, 1, { instant: true });
+              // then ease pill into final rest after class sync
+              bar.classList.remove('is-pill-dragging');
+            }
+          }
+        }
+
+        clearTimeout(commitDir._t);
+        commitDir._t = setTimeout(
+          function () {
+            clearKindChipApproach();
+            // Adopt prefetched data before returning the track to rest, so the
+            // same visible page remains on screen throughout the DOM swap.
+            shiftKindBySwipe(dir).then(function () {
+              resetLibraryTrack();
+            });
+          },
+          prefersReducedMotion() ? 0 : 230
+        );
+      }
+
+      function reset() {
+        tracking = false;
+        locked = false;
+        axis = null;
+        inSidebarOpenZone = false;
+        dragDx = 0;
+        velocity = 0;
+      }
+
+      const shell = $('.vault-shell') || $('.panel') || document.body;
+
+      shell.addEventListener(
+        'touchstart',
+        function (e) {
+          if (!e.touches || e.touches.length !== 1) return;
+          if (anyOverlayOpen()) return;
+          if (blocked(e.target)) return;
+          if (state.kind === 'trash') return;
+          const x = e.touches[0].clientX;
+          tracking = true;
+          locked = false;
+          axis = null;
+          inSidebarOpenZone = isInSidebarOpenZoneX(x);
+          startX = lastX = x;
+          startY = e.touches[0].clientY;
+          lastT = Date.now();
+          dragDx = 0;
+          velocity = 0;
+          updateLibraryPeeks();
+        },
+        { passive: true }
+      );
+
+      shell.addEventListener(
+        'touchmove',
+        function (e) {
+          if (!tracking) return;
+          if (!e.touches || e.touches.length !== 1) return;
+          if (anyOverlayOpen()) {
+            clearDrag();
+            reset();
+            return;
+          }
+          const x = e.touches[0].clientX;
+          const y = e.touches[0].clientY;
+          const dx = x - startX;
+          const dy = y - startY;
+          const absX = Math.abs(dx);
+          const absY = Math.abs(dy);
+
+          if (!axis) {
+            if (absX < 10 && absY < 10) return;
+            if (absY > absX * 1.1) {
+              axis = 'v';
+              tracking = false;
+              return;
+            }
+            if (absX > absY * 1.15) {
+              if (dx > 0 && inSidebarOpenZone) {
+                axis = 'v';
+                tracking = false;
+                return;
+              }
+              axis = 'h';
+              locked = true;
+            } else {
+              return;
+            }
+          }
+          if (axis !== 'h') return;
+          if (e.cancelable) e.preventDefault();
+
+          const now = Date.now();
+          const dt = Math.max(1, now - lastT);
+          velocity = (x - lastX) / dt;
+          lastX = x;
+          lastT = now;
+
+          applyDrag(dx);
+        },
+        { passive: false }
+      );
+
+      shell.addEventListener(
+        'touchend',
+        function (e) {
+          if (!tracking && !locked) {
+            reset();
+            return;
+          }
+          const wasLocked = locked;
+          const zone = inSidebarOpenZone;
+          const t = e.changedTouches && e.changedTouches[0];
+          const dx = t ? t.clientX - startX : dragDx;
+          tracking = false;
+
+          if (!wasLocked || axis !== 'h') {
+            clearDrag();
+            reset();
+            return;
+          }
+
+          if (anyOverlayOpen() || state.kind === 'trash') {
+            clearDrag({ snapBack: true });
+            reset();
+            return;
+          }
+
+          if (dx > 0 && zone) {
+            clearDrag({ snapBack: true });
+            reset();
+            return;
+          }
+
+          const w = libraryViewportWidth();
+          const threshold = Math.max(52, Math.round(w * 0.16));
+          const flick = Math.abs(velocity) > 0.5;
+          let dir = 0;
+          if (flick) {
+            dir = velocity < 0 ? 1 : -1;
+          } else if (Math.abs(dx) >= threshold) {
+            dir = dx < 0 ? 1 : -1;
+          }
+
+          if (!dir || !kindCanGo(dir)) {
+            clearDrag({ snapBack: true });
+            reset();
+            return;
+          }
+
+          const now = Date.now();
+          if (now - lastAt < COOLDOWN_MS) {
+            clearDrag({ snapBack: true });
+            reset();
+            return;
+          }
+          lastAt = now;
+          try {
+            if (navigator.vibrate) navigator.vibrate(6);
+          } catch (err) { /* ignore */ }
+          commitDir(dir);
+          reset();
+        },
+        { passive: true }
+      );
+
+      shell.addEventListener(
+        'touchcancel',
+        function () {
+          if (locked) clearDrag({ snapBack: true });
+          else clearDrag();
+          reset();
+        },
+        { passive: true }
+      );
+
+      // Keep pill aligned on rotate / desktop resize
+      window.addEventListener(
+        'resize',
+        function () {
+          resetLibraryTrack();
+          layoutKindPill(state.kind, state.kind, 0, { instant: true });
+          updateLibraryPeeks();
+        },
+        { passive: true }
+      );
+
+      // Initial pill + peeks once DOM ready
+      requestAnimationFrame(function () {
+        updateLibraryPeeks();
+        layoutKindPill(state.kind, state.kind, 0, { instant: true });
+        resetLibraryTrack();
+      });
+    })();
+
+    function bindUpload(btn) {
+      if (!btn) return;
+      btn.addEventListener('click', function (e) {
+        e.preventDefault();
+        pickFiles();
+        if (!isDesktopSidebar()) closeSidebar();
+      });
+    }
+    bindUpload($('#uploadBtn'));
+    bindUpload($('#uploadBtnSidebar'));
+
+    const bulkClear = $('#bulkClear');
+    if (bulkClear) {
+      bulkClear.addEventListener('click', function () {
+        setSelectMode(false);
+      });
+    }
+    const bulkTrash = $('#bulkTrash');
+    if (bulkTrash) {
+      bulkTrash.addEventListener('click', function () {
+        const ids = selectedIds();
+        if (!ids.length) return;
+        confirmAction({
+          title: 'Move to trash',
+          message: 'Move ' + ids.length + ' file(s) to trash?',
+          detail: 'Restorable for 30 days.',
+          okLabel: 'Move to trash',
+        }).then(function (ok) {
+          if (!ok) return;
+          api('/api/files/bulk-trash', { method: 'POST', body: { ids: ids } })
+            .then(function (d) {
+              toast('Trashed ' + (d.count || ids.length), 'success');
+              state.selected = {};
+              setSelectMode(false);
+              return loadFiles();
+            })
+            .catch(function (e) {
+              toast(e.message);
+            });
+        });
+      });
+    }
+    const bulkRestore = $('#bulkRestore');
+    if (bulkRestore) {
+      bulkRestore.addEventListener('click', function () {
+        const ids = selectedIds();
+        if (!ids.length) return;
+        api('/api/files/bulk-restore', { method: 'POST', body: { ids: ids } })
+          .then(function (d) {
+            toast('Restored ' + (d.count || ids.length), 'success');
+            state.selected = {};
+            setSelectMode(false);
+            return loadFiles();
+          })
+          .catch(function (e) {
+            toast(e.message);
+          });
+      });
+    }
+    const bulkPurge = $('#bulkPurge');
+    if (bulkPurge) {
+      bulkPurge.addEventListener('click', function () {
+        const ids = selectedIds();
+        if (!ids.length) return;
+        confirmAction({
+          title: 'Delete forever',
+          message: 'Permanently delete ' + ids.length + ' file(s)? This cannot be undone.',
+          okLabel: 'Delete forever',
+        }).then(function (ok) {
+          if (!ok) return;
+          apiWithReauth('/api/files/bulk-purge', { method: 'POST', body: { ids: ids } })
+            .then(function (d) {
+              toast('Purged ' + (d.count || ids.length), 'success');
+              state.selected = {};
+              setSelectMode(false);
+              return loadFiles();
+            })
+            .catch(function (e) {
+              toast(e.message);
+            });
+        });
+      });
+    }
+    // Bulk download = each file directly (no ZIP). Faster on small VPS + no extract on phone.
+    const bulkDownload = $('#bulkDownload');
+    if (bulkDownload) {
+      bulkDownload.addEventListener('click', function () {
+        const ids = selectedIds();
+        if (!ids.length) return;
+
+        function sleep(ms) {
+          return new Promise(function (resolve) {
+            setTimeout(resolve, ms);
+          });
+        }
+
+        function triggerDownload(id) {
+          // Same-origin /download keeps session cookie; browser saves original filename.
+          const a = document.createElement('a');
+          a.href = '/api/files/' + id + '/download';
+          a.rel = 'noopener';
+          // download attr is a hint; Content-Disposition from server still wins for name
+          a.setAttribute('download', '');
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        }
+
+        (async function run() {
+          if (ids.length === 1) {
+            toast('Downloading…');
+            triggerDownload(ids[0]);
+            toast('Download started', 'success');
+            return;
+          }
+          toast('Downloading ' + ids.length + ' files…');
+          // Stagger so mobile browsers accept multiple downloads from one gesture
+          for (let i = 0; i < ids.length; i++) {
+            triggerDownload(ids[i]);
+            if (i < ids.length - 1) await sleep(400);
+          }
+          toast(ids.length + ' downloads started', 'success');
+        })().catch(function (e) {
+          toast((e && e.message) || 'Download gagal');
+        });
+      });
+    }
+
+    const emptyTrashBtn = $('#emptyTrashBtn');
+    if (emptyTrashBtn) {
+      emptyTrashBtn.addEventListener('click', function () {
+        confirmAction({
+          title: 'Empty trash',
+          message: 'Permanently delete ALL items in trash? This cannot be undone.',
+          okLabel: 'Empty trash',
+        }).then(function (ok) {
+          if (!ok) return;
+          apiWithReauth('/api/trash/empty', { method: 'POST' })
+            .then(function (d) {
+              toast('Purged ' + (d.purged || 0), 'success');
+              return loadFiles();
+            })
+            .catch(function (e) {
+              toast(e.message);
+            });
+        });
+      });
+    }
+
+    function closeMenu() {
+      /* menu lives in sidebar now */
+    }
+
+    // Sidebar settings links
+    const sidebar = $('#sidebar');
+    if (sidebar) {
+      sidebar.addEventListener('click', function (e) {
+        const btn = e.target.closest('[data-menu]');
+        if (!btn || !sidebar.contains(btn)) return;
+        e.preventDefault();
+        const act = btn.getAttribute('data-menu');
+        if (!isDesktopSidebar()) closeSidebar();
+        if (act === 'password') openPasswordModal();
+        else if (act === '2fa') openTotpModal();
+        else if (act === 'audit') openAuditModal();
+        else if (act === 'server') openServerCenter();
+      });
+    }
+
+    const logoutBtn = $('#logoutBtn');
+    if (logoutBtn) {
+      logoutBtn.addEventListener('click', lockCurrentVaultSession);
+    }
+    const lockVaultBtn = $('#lockVaultBtn');
+    if (lockVaultBtn) lockVaultBtn.addEventListener('click', lockCurrentVaultSession);
+    const serverCenterBtn = $('#serverCenterBtn');
+    if (serverCenterBtn) serverCenterBtn.addEventListener('click', openServerCenter);
+    const mobileUploadFab = $('#mobileUploadFab');
+    if (mobileUploadFab) mobileUploadFab.addEventListener('click', pickFiles);
+    const bottomServerBtn = $('#bottomServerBtn');
+    if (bottomServerBtn) bottomServerBtn.addEventListener('click', openServerCenter);
+    const bottomMenuBtn = $('#bottomMenuBtn');
+    if (bottomMenuBtn) bottomMenuBtn.addEventListener('click', toggleSidebar);
+    const bottomAllBtn = $('[data-bottom-kind="all"]');
+    if (bottomAllBtn) {
+      bottomAllBtn.addEventListener('click', function () {
+        state.pinnedOnly = false;
+        state.smartFilter = '';
+        state.query = '';
+        state.tagFilter = '';
+        syncSearchUi();
+        syncSmartUi();
+        renderTagFilter();
+        setKind('all', { force: true });
+      });
+    }
+    const bottomFavoriteBtn = $('.mobile-bottom-nav .smart-chip[data-smart="pinned"]');
+    if (bottomFavoriteBtn) {
+      bottomFavoriteBtn.addEventListener('click', function () {
+        if (!state.pinnedOnly) {
+          state.kind = 'all';
+          state.query = '';
+          state.tagFilter = '';
+          syncSearchUi();
+          renderTagFilter();
+        }
+        setSmartFilter('pinned');
+      });
+    }
+
+    const viewerNoteCopy = $('#viewerNoteCopy');
+    if (viewerNoteCopy) {
+      viewerNoteCopy.addEventListener('click', function () {
+        const note = state.current && state.current.notes;
+        copyPlainText(note)
+          .then(function () { toast('Catatan disalin', 'success'); })
+          .catch(function (err) { toast((err && err.message) || 'Gagal menyalin'); });
+      });
+    }
+
+    const serverModal = $('#serverModal');
+    function closeServerCenter() { closeModal(serverModal); }
+    ['#serverModalClose', '#serverModalCancel'].forEach(function (selector) {
+      const el = $(selector);
+      if (el) el.addEventListener('click', closeServerCenter);
+    });
+    if (serverModal) {
+      serverModal.addEventListener('click', function (e) {
+        if (e.target === serverModal) closeServerCenter();
+      });
+    }
+    const serverRefreshBtn = $('#serverRefreshBtn');
+    if (serverRefreshBtn) serverRefreshBtn.addEventListener('click', refreshServerCenter);
+    $$('.server-guide-tab').forEach(function (tab) {
+      tab.addEventListener('click', function () {
+        const selected = tab.getAttribute('data-server-tab');
+        $$('.server-guide-tab').forEach(function (other) {
+          const active = other === tab;
+          other.classList.toggle('is-active', active);
+          other.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        $$('.server-guide-panel').forEach(function (panel) {
+          panel.hidden = panel.getAttribute('data-server-panel') !== selected;
+        });
+      });
+    });
+    $$('.server-copy-btn').forEach(function (button) {
+      button.addEventListener('click', function () {
+        const target = document.getElementById(button.getAttribute('data-copy-target') || '');
+        copyPlainText(target ? target.textContent : '')
+          .then(function () {
+            button.textContent = 'Tersalin';
+            setTimeout(function () { button.textContent = 'Salin'; }, 1400);
+          })
+          .catch(function (err) { toast((err && err.message) || 'Gagal menyalin'); });
+      });
+    });
+
+    const logoutAllBtn = $('#logoutAllBtn');
+    if (logoutAllBtn) {
+      logoutAllBtn.addEventListener('click', function (e) {
+        if (e) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        // Show confirm immediately (don't wait on network — avoids "nothing happens" feel)
+        confirmAction({
+          title: 'Logout all other sessions',
+          message:
+            'Cabut semua sesi di perangkat/browser lain. Tab/perangkat ini tetap login.',
+          detail:
+            'Sesi yang dicabut harus login ulang. Hanya sesi di perangkat ini yang tetap aktif.',
+          okLabel: 'Logout others',
+          danger: true,
+        })
+          .then(function (ok) {
+            if (!ok) return null;
+            toast('Mencabut sesi lain…');
+            return ensureCsrf().then(function () {
+              return api('/api/sessions/logout-all', {
+                method: 'POST',
+                body: { keepCurrent: true },
+                timeout: 12000,
+              });
+            });
+          })
+          .then(function (data) {
+            if (!data) return;
+            toast(
+              (data && data.message) ||
+                'Sesi lain dicabut. Hanya sesi ini yang aktif.',
+              'success'
+            );
+          })
+          .catch(function (err) {
+            toast((err && err.message) || 'Gagal mencabut sesi', '');
+          });
+      });
+    }
+
+    // Password modal
+    const passwordModal = $('#passwordModal');
+    const passwordForm = $('#passwordForm');
+    const passwordFormError = $('#passwordFormError');
+
+    function openPasswordModal() {
+      if (!passwordModal) return;
+      if (passwordForm) passwordForm.reset();
+      if (passwordFormError) {
+        passwordFormError.hidden = true;
+        passwordFormError.textContent = '';
+      }
+      openModal(passwordModal);
+      const first = $('#currentPassword');
+      if (first) setTimeout(function () { first.focus(); }, 50);
+    }
+    function closePasswordModal() {
+      closeModal(passwordModal);
+      if (passwordForm) passwordForm.reset();
+    }
+    ['#passwordModalClose', '#passwordModalCancel'].forEach(function (s) {
+      const el = $(s);
+      if (el) el.addEventListener('click', closePasswordModal);
+    });
+    if (passwordModal) {
+      passwordModal.addEventListener('click', function (e) {
+        if (e.target === passwordModal) closePasswordModal();
+      });
+    }
+    if (passwordForm) {
+      passwordForm.addEventListener('submit', function (e) {
+        e.preventDefault();
+        const currentPassword = ($('#currentPassword') || {}).value || '';
+        const newPassword = ($('#newPassword') || {}).value || '';
+        const confirmPassword = ($('#confirmPassword') || {}).value || '';
+        if (newPassword.length < 12) {
+          if (passwordFormError) {
+            passwordFormError.textContent = 'Password baru minimal 12 karakter';
+            passwordFormError.hidden = false;
+          }
+          return;
+        }
+        if (newPassword !== confirmPassword) {
+          if (passwordFormError) {
+            passwordFormError.textContent = 'Konfirmasi password tidak cocok';
+            passwordFormError.hidden = false;
+          }
+          return;
+        }
+        const submitBtn = $('#passwordSubmit');
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = 'Menyimpan...';
+        }
+        api('/api/change-password', {
+          method: 'POST',
+          body: { currentPassword: currentPassword, newPassword: newPassword, confirmPassword: confirmPassword },
+        })
+          .then(function (data) {
+            closePasswordModal();
+            toast(data.message || 'Password berhasil diubah', 'success');
+          })
+          .catch(function (err) {
+            if (passwordFormError) {
+              passwordFormError.textContent = err.message || 'Gagal mengubah password';
+              passwordFormError.hidden = false;
+            } else toast(err.message);
+          })
+          .then(function () {
+            if (submitBtn) {
+              submitBtn.disabled = false;
+              submitBtn.textContent = 'Save';
+            }
+          });
+      });
+    }
+
+    // Security / TOTP 2FA modal (passkey permanently off; TOTP enrollable)
+    function showTotpError(msg) {
+      const err = $('#totpError');
+      if (err) {
+        err.textContent = msg || '';
+        err.hidden = !msg;
+      } else if (msg) toast(msg);
+    }
+
+    function openTotpModal() {
+      showTotpError('');
+      openModal($('#totpModal'));
+      api('/api/2fa/status')
+        .then(function (st) {
+          const status = $('#totpStatus');
+          const setup = $('#totpSetup');
+          const disable = $('#totpDisable');
+          const setupBtn = $('#totpSetupBtn');
+          const listWrap = $('#passkeyListWrap');
+          const recovery = $('#recoveryCodes');
+          if (listWrap) listWrap.hidden = true;
+          if (recovery) recovery.hidden = true;
+          if (st && st.totpEnabled) {
+            if (status) {
+              status.textContent =
+                '2FA (TOTP) AKTIF. Login butuh password + kode authenticator.';
+            }
+            if (setup) setup.hidden = true;
+            if (setupBtn) setupBtn.hidden = true;
+            if (disable) disable.hidden = false;
+          } else {
+            if (status) {
+              status.textContent =
+                '2FA belum aktif. Login hanya password. Setup TOTP di bawah (disarankan).';
+            }
+            if (setup) setup.hidden = true;
+            if (setupBtn) setupBtn.hidden = false;
+            if (disable) disable.hidden = true;
+          }
+        })
+        .catch(function (e) {
+          toast(e.message);
+        });
+    }
+
+    function runTotpSetup() {
+      showTotpError('');
+      const password = window.prompt('Password vault (wajib untuk setup 2FA):');
+      if (!password) return;
+      api('/api/2fa/setup', { method: 'POST', body: { password: password } })
+        .then(function (data) {
+          const setup = $('#totpSetup');
+          if (setup) setup.hidden = false;
+          const sec = $('#totpSecret');
+          if (sec) sec.value = data.secret || '';
+          const code = $('#totpEnableCode');
+          if (code) code.value = '';
+          const status = $('#totpStatus');
+          if (status) {
+            status.textContent =
+              'Salin secret ke authenticator, lalu masukkan kode 6 digit untuk mengaktifkan.';
+          }
+          const setupBtn = $('#totpSetupBtn');
+          if (setupBtn) setupBtn.hidden = true;
+        })
+        .catch(function (e) {
+          showTotpError(e.message || 'Gagal setup 2FA');
+        });
+    }
+
+    const totpSetupBtn = $('#totpSetupBtn');
+    if (totpSetupBtn) totpSetupBtn.addEventListener('click', runTotpSetup);
+
+    const totpEnableBtn = $('#totpEnableBtn');
+    if (totpEnableBtn) {
+      totpEnableBtn.addEventListener('click', function () {
+        const code = (($('#totpEnableCode') || {}).value || '').trim();
+        if (!/^\d{6}$/.test(code)) {
+          showTotpError('Kode 2FA harus 6 digit');
+          return;
+        }
+        api('/api/2fa/enable', { method: 'POST', body: { code: code } })
+          .then(function () {
+            toast('2FA diaktifkan', 'success');
+            openTotpModal();
+          })
+          .catch(function (e) {
+            showTotpError(e.message || 'Gagal mengaktifkan 2FA');
+          });
+      });
+    }
+
+    const totpDisableBtn = $('#totpDisableBtn');
+    if (totpDisableBtn) {
+      totpDisableBtn.addEventListener('click', function () {
+        const password = (($('#totpDisablePass') || {}).value || '');
+        const code = (($('#totpDisableCode') || {}).value || '').trim();
+        if (!password) {
+          showTotpError('Password wajib');
+          return;
+        }
+        if (!code) {
+          showTotpError('Kode 2FA wajib');
+          return;
+        }
+        api('/api/2fa/disable', {
+          method: 'POST',
+          body: { password: password, code: code },
+        })
+          .then(function () {
+            toast('2FA dinonaktifkan', 'success');
+            const passEl = $('#totpDisablePass');
+            const codeEl = $('#totpDisableCode');
+            if (passEl) passEl.value = '';
+            if (codeEl) codeEl.value = '';
+            openTotpModal();
+          })
+          .catch(function (e) {
+            showTotpError(e.message || 'Gagal');
+          });
+      });
+    }
+    ['#totpModalClose', '#totpModalCancel'].forEach(function (s) {
+      const el = $(s);
+      if (el) el.addEventListener('click', function () { closeModal($('#totpModal')); });
+    });
+
+    // Audit
+    function openAuditModal() {
+      openModal($('#auditModal'));
+      loadAudit();
+    }
+    function loadAudit() {
+      const list = $('#auditList');
+      if (list) list.textContent = 'Loading...';
+      api('/api/audit?limit=80')
+        .then(function (data) {
+          const items = data.items || [];
+          if (!list) return;
+          if (!items.length) {
+            list.textContent = 'No events yet.';
+            return;
+          }
+          list.innerHTML = items
+            .map(function (r) {
+              return (
+                '<div class="audit-row">' +
+                '<div class="act">' +
+                escapeHtml(r.action) +
+                '</div>' +
+                '<div class="meta">' +
+                escapeHtml(r.ts) +
+                (r.ip ? ' . ' + escapeHtml(r.ip) : '') +
+                (r.detail ? ' . ' + escapeHtml(r.detail) : '') +
+                '</div></div>'
+              );
+            })
+            .join('');
+        })
+        .catch(function (e) {
+          if (list) list.textContent = e.message;
+        });
+    }
+    ['#auditModalClose', '#auditModalCancel'].forEach(function (s) {
+      const el = $(s);
+      if (el) el.addEventListener('click', function () { closeModal($('#auditModal')); });
+    });
+    const auditRefresh = $('#auditRefresh');
+    if (auditRefresh) auditRefresh.addEventListener('click', loadAudit);
+
+    // Sidebar: refresh / trash / scroll
+    const refreshLibBtn = $('#refreshLibBtn');
+    if (refreshLibBtn) {
+      refreshLibBtn.addEventListener('click', function () {
+        Promise.all([loadFiles(), loadVaultStats(), loadStorage()])
+          .then(function () {
+            toast('Library refreshed', 'success');
+          })
+          .catch(function (e) {
+            toast(e.message || 'Refresh failed');
+          });
+        if (!isDesktopSidebar()) closeSidebar();
+      });
+    }
+    const trashSidebarBtn = $('#trashSidebarBtn');
+    if (trashSidebarBtn) {
+      trashSidebarBtn.addEventListener('click', function () {
+        setKind('trash', { force: true, closeSidebar: true });
+      });
+    }
+    const emptyTrashSidebarBtn = $('#emptyTrashSidebarBtn');
+    if (emptyTrashSidebarBtn) {
+      emptyTrashSidebarBtn.addEventListener('click', function () {
+        const emptyBtn = $('#emptyTrashBtn');
+        if (emptyBtn) emptyBtn.click();
+        else {
+          confirmAction({
+            title: 'Empty trash',
+            message: 'Permanently delete all items in trash?',
+            okLabel: 'Empty trash',
+          }).then(function (ok) {
+            if (!ok) return;
+            api('/api/trash/empty', { method: 'POST' })
+              .then(function (d) {
+                toast('Purged ' + (d.count || 0), 'success');
+                return Promise.all([loadFiles(), loadVaultStats()]);
+              })
+              .catch(function (e) {
+                toast(e.message);
+              });
+          });
+        }
+        if (!isDesktopSidebar()) closeSidebar();
+      });
+    }
+    const scrollTopBtn = $('#scrollTopBtn');
+    if (scrollTopBtn) {
+      scrollTopBtn.addEventListener('click', function () {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        if (!isDesktopSidebar()) closeSidebar();
+      });
+    }
+    // Click stats -> jump to that filter
+    [
+      ['#statPhotos', 'photo'],
+      ['#statVideos', 'video'],
+      ['#statDocs', 'document'],
+      ['#statTrash', 'trash'],
+    ].forEach(function (pair) {
+      const el = $(pair[0]);
+      if (!el) return;
+      const cell = el.closest('.stat-cell');
+      if (cell) {
+        cell.style.cursor = 'pointer';
+        cell.title = 'Show ' + pair[1];
+        cell.addEventListener('click', function () {
+          setKind(pair[1], { force: true, closeSidebar: true });
+        });
+      }
+    });
+
+    const fileInput = $('#fileInput');
+    if (fileInput) {
+      fileInput.addEventListener('change', function () {
+        // BUGFIX: function is enqueueUploadFiles (uploadFiles was never defined → silent fail)
+        if (fileInput.files && fileInput.files.length) enqueueUploadFiles(fileInput.files);
+      });
+    }
+
+    const panel = $('.panel');
+    if (panel) {
+      // Long-press card → multi-select (must NOT fight vertical scroll)
+      (function bindLongPressSelect() {
+        const LONG_MS = 520;
+        const MOVE_CANCEL_PX = 8;
+        let timer = null;
+        let startX = 0;
+        let startY = 0;
+        let lastX = 0;
+        let lastY = 0;
+        let cardId = null;
+        let active = false;
+
+        function clearTimer() {
+          if (timer) {
+            clearTimeout(timer);
+            timer = null;
+          }
+          cardId = null;
+          active = false;
+        }
+
+        function cardFrom(target) {
+          if (!target || typeof target.closest !== 'function') return null;
+          if (target.closest('.card-actions-btn, .card-favorite-btn')) return null;
+          const card = target.closest('.media-card, .doc-card');
+          if (!card || !panel.contains(card)) return null;
+          return card;
+        }
+
+        function movedTooMuch(x, y) {
+          return Math.abs(x - startX) > MOVE_CANCEL_PX || Math.abs(y - startY) > MOVE_CANCEL_PX;
+        }
+
+        panel.addEventListener(
+          'touchstart',
+          function (e) {
+            if (!e.touches || e.touches.length !== 1) return;
+            const lb = $('#lightbox');
+            if (lb && lb.classList.contains('is-open')) return;
+            const card = cardFrom(e.target);
+            if (!card) return;
+            cardId = card.getAttribute('data-id');
+            if (!cardId) return;
+            active = true;
+            startX = lastX = e.touches[0].clientX;
+            startY = lastY = e.touches[0].clientY;
+            if (timer) clearTimeout(timer);
+            timer = setTimeout(function () {
+              timer = null;
+              // Only select if finger stayed still (scroll cancels)
+              if (!active || !cardId) return;
+              if (movedTooMuch(lastX, lastY)) {
+                clearTimer();
+                return;
+              }
+              const id = cardId;
+              clearTimer();
+              selectByLongPress(id);
+            }, LONG_MS);
+          },
+          { passive: true }
+        );
+
+        // Capture-phase: cancel as soon as user scrolls/drags
+        document.addEventListener(
+          'touchmove',
+          function (e) {
+            if (!active || !timer) return;
+            if (!e.touches || !e.touches.length) return;
+            lastX = e.touches[0].clientX;
+            lastY = e.touches[0].clientY;
+            if (movedTooMuch(lastX, lastY)) clearTimer();
+          },
+          { passive: true, capture: true }
+        );
+
+        document.addEventListener(
+          'touchend',
+          function () {
+            if (active) clearTimer();
+          },
+          { passive: true, capture: true }
+        );
+        document.addEventListener(
+          'touchcancel',
+          function () {
+            if (active) clearTimer();
+          },
+          { passive: true, capture: true }
+        );
+
+        // Desktop mouse long-press (optional)
+        panel.addEventListener('mousedown', function (e) {
+          if (e.button !== 0) return;
+          const card = cardFrom(e.target);
+          if (!card) return;
+          cardId = card.getAttribute('data-id');
+          if (!cardId) return;
+          active = true;
+          startX = lastX = e.clientX;
+          startY = lastY = e.clientY;
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(function () {
+            timer = null;
+            if (!active || !cardId || movedTooMuch(lastX, lastY)) {
+              clearTimer();
+              return;
+            }
+            const id = cardId;
+            clearTimer();
+            selectByLongPress(id);
+          }, LONG_MS);
+        });
+        document.addEventListener(
+          'mousemove',
+          function (e) {
+            if (!active || !timer) return;
+            lastX = e.clientX;
+            lastY = e.clientY;
+            if (movedTooMuch(lastX, lastY)) clearTimer();
+          },
+          true
+        );
+        document.addEventListener(
+          'mouseup',
+          function () {
+            if (active) clearTimer();
+          },
+          true
+        );
+
+        window.addEventListener(
+          'scroll',
+          function () {
+            if (active || timer) clearTimer();
+          },
+          { passive: true, capture: true }
+        );
+      })();
+
+      panel.addEventListener('click', function (e) {
+        const target = e.target.closest('[data-action]');
+        if (!target || !panel.contains(target)) return;
+        const action = target.getAttribute('data-action');
+        const id = target.getAttribute('data-id');
+        if (action === 'upload') {
+          e.preventDefault();
+          pickFiles();
+          return;
+        }
+        if (action === 'clear-filters') {
+          e.preventDefault();
+          state.query = '';
+          state.tagFilter = '';
+          state.pinnedOnly = false;
+          state.smartFilter = '';
+          syncSearchUi();
+          syncSmartUi();
+          renderTagFilter();
+          loadFiles().catch(function (err) { toast(err.message); });
+          return;
+        }
+        if (action === 'retry-load') {
+          e.preventDefault();
+          loadFiles().catch(function (err) { if (!isAbortErr(err)) toast(err.message); });
+          return;
+        }
+        if (action === 'search-file') {
+          e.preventDefault();
+          const name = target.getAttribute('data-name') || '';
+          if (!name) return;
+          const input = $('#searchInput');
+          if (input) input.value = name;
+          searchFiles(name);
+          if (!isDesktopSidebar()) closeSidebar();
+          return;
+        }
+        if (action === 'open' && id) {
+          e.preventDefault();
+          if (state._suppressCardOpen) return;
+          if (state.selectMode) {
+            toggleSelect(id);
+            return;
+          }
+          const item = state.items.find(function (i) {
+            return i.id === id;
+          });
+          if (item) openViewer(item);
+          return;
+        }
+        if (action === 'actions' && id) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (state._suppressCardOpen) return;
+          if (state.selectMode) {
+            toggleSelect(id);
+            return;
+          }
+          const item = itemById(id);
+          if (item) openActionSheet(item);
+          return;
+        }
+        if (action === 'download' && id) {
+          e.preventDefault();
+          window.location.href = '/api/files/' + id + '/download';
+          return;
+        }
+        if (action === 'restore' && id) {
+          e.preventDefault();
+          e.stopPropagation();
+          restoreFile(id);
+          return;
+        }
+        if (action === 'purge' && id) {
+          e.preventDefault();
+          e.stopPropagation();
+          deleteFile(id);
+          return;
+        }
+        if (action === 'rename' && id) {
+          e.preventDefault();
+          e.stopPropagation();
+          renameFile(id);
+          return;
+        }
+        if (action === 'pin' && id) {
+          e.preventDefault();
+          e.stopPropagation();
+          togglePin(id);
+          return;
+        }
+        if (action === 'delete' && id) {
+          e.preventDefault();
+          e.stopPropagation();
+          deleteFile(id);
+        }
+      });
+    }
+
+    const lb = $('#lightbox');
+    const closeBtn = $('#lightboxClose');
+    const closeBtn2 = $('#lightboxCloseBtn');
+    const dlBtn = $('#lightboxDownload');
+    const delBtn = $('#lightboxDelete');
+    const docDl = $('#lightboxDocDownload');
+    const actionsBtn = $('#lightboxActionsBtn');
+
+    if (closeBtn) closeBtn.addEventListener('click', function (e) {
+      e.preventDefault();
+      closeViewer();
+    });
+    if (closeBtn2) closeBtn2.addEventListener('click', function (e) {
+      e.preventDefault();
+      closeViewer();
+    });
+    if (dlBtn) dlBtn.addEventListener('click', function (e) {
+      e.preventDefault();
+      if (state.current) window.location.href = '/api/files/' + state.current.id + '/download';
+    });
+    if (docDl) docDl.addEventListener('click', function () {
+      if (state.current) window.location.href = '/api/files/' + state.current.id + '/download';
+    });
+    if (delBtn) delBtn.addEventListener('click', function (e) {
+      e.preventDefault();
+      if (state.current) deleteFile(state.current.id);
+    });
+    if (actionsBtn) actionsBtn.addEventListener('click', function (e) {
+      e.preventDefault();
+      if (state.current) openActionSheet(state.current);
+    });
+    const prevBtn = $('#lightboxPrev');
+    const nextBtn = $('#lightboxNext');
+    if (prevBtn) {
+      prevBtn.addEventListener('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        navigateViewer(-1);
+      });
+    }
+    if (nextBtn) {
+      nextBtn.addEventListener('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        navigateViewer(1);
+      });
+    }
+    // Swipe left/right on photo/video stage — finger-follow like X media
+    (function bindSwipe() {
+      const stage = $('#viewerStage') || lb;
+      if (!stage) return;
+      let startX = 0;
+      let startY = 0;
+      let lastX = 0;
+      let lastT = 0;
+      let tracking = false;
+      let locked = false;
+      let axis = null;
+      let dragDx = 0;
+      let velocity = 0;
+
+      function applyDrag(dx) {
+        dragDx = dx;
+        stage.classList.add('is-finger-drag');
+        stage.classList.remove('is-finger-snap');
+        stage.style.transform = 'translate3d(' + dx + 'px,0,0)';
+        const w = window.innerWidth || 360;
+        stage.style.opacity = String(1 - Math.min(0.45, Math.abs(dx) / (w * 1.1)));
+      }
+
+      function clearDrag(opts) {
+        opts = opts || {};
+        if (opts.snapBack && !prefersReducedMotion()) {
+          stage.classList.remove('is-finger-drag');
+          stage.classList.add('is-finger-snap');
+          stage.style.transform = 'translate3d(0,0,0)';
+          stage.style.opacity = '1';
+          clearTimeout(clearDrag._t);
+          clearDrag._t = setTimeout(function () {
+            stage.classList.remove('is-finger-snap');
+            stage.style.transform = '';
+            stage.style.opacity = '';
+          }, 240);
+        } else {
+          stage.classList.remove('is-finger-drag', 'is-finger-snap');
+          stage.style.transform = '';
+          stage.style.opacity = '';
+        }
+      }
+
+      function reset() {
+        tracking = false;
+        locked = false;
+        axis = null;
+        dragDx = 0;
+        velocity = 0;
+      }
+
+      stage.addEventListener(
+        'touchstart',
+        function (e) {
+          if (!state.current || !canBrowseMedia(state.current)) return;
+          if (e.touches.length !== 1) return;
+          // Don't fight video scrubber / controls
+          if (e.target && e.target.closest && e.target.closest('video')) {
+            const tag = (e.target.tagName || '').toUpperCase();
+            // Allow drag on video element itself (not only controls chrome)
+            if (tag !== 'VIDEO' && e.target.closest('.lightbox-meta, .lightbox-top, .lightbox-nav')) {
+              return;
+            }
+          }
+          tracking = true;
+          locked = false;
+          axis = null;
+          startX = lastX = e.touches[0].clientX;
+          startY = e.touches[0].clientY;
+          lastT = Date.now();
+          dragDx = 0;
+          velocity = 0;
+        },
+        { passive: true }
+      );
+
+      stage.addEventListener(
+        'touchmove',
+        function (e) {
+          if (!tracking) return;
+          if (!state.current || !canBrowseMedia(state.current)) {
+            clearDrag();
+            reset();
+            return;
+          }
+          if (!e.touches || e.touches.length !== 1) return;
+          const x = e.touches[0].clientX;
+          const y = e.touches[0].clientY;
+          const dx = x - startX;
+          const dy = y - startY;
+          const absX = Math.abs(dx);
+          const absY = Math.abs(dy);
+
+          if (!axis) {
+            if (absX < 10 && absY < 10) return;
+            if (absY > absX * 1.15) {
+              axis = 'v';
+              tracking = false;
+              return;
+            }
+            if (absX > absY * 1.1) {
+              axis = 'h';
+              locked = true;
+            } else {
+              return;
+            }
+          }
+          if (axis !== 'h') return;
+          if (e.cancelable) e.preventDefault();
+
+          const now = Date.now();
+          const dt = Math.max(1, now - lastT);
+          velocity = (x - lastX) / dt;
+          lastX = x;
+          lastT = now;
+
+          if (!prefersReducedMotion()) applyDrag(dx);
+          else dragDx = dx;
+        },
+        { passive: false }
+      );
+
+      stage.addEventListener(
+        'touchend',
+        function (e) {
+          if (!tracking && !locked) {
+            reset();
+            return;
+          }
+          const wasLocked = locked;
+          const t = e.changedTouches && e.changedTouches[0];
+          const dx = t ? t.clientX - startX : dragDx;
+          tracking = false;
+
+          if (!wasLocked || axis !== 'h') {
+            clearDrag();
+            reset();
+            return;
+          }
+          if (!state.current || !canBrowseMedia(state.current)) {
+            clearDrag({ snapBack: true });
+            reset();
+            return;
+          }
+
+          const w = window.innerWidth || 360;
+          const threshold = Math.max(48, Math.round(w * 0.16));
+          const flick = Math.abs(velocity) > 0.45;
+          let dir = 0; // +1 next (swipe left), -1 prev
+          if (flick) dir = velocity < 0 ? 1 : -1;
+          else if (Math.abs(dx) >= threshold) dir = dx < 0 ? 1 : -1;
+
+          if (!dir) {
+            clearDrag({ snapBack: true });
+            reset();
+            return;
+          }
+
+          // Slide out then navigate
+          if (!prefersReducedMotion()) {
+            const outX = dir > 0 ? -Math.round(w * 0.65) : Math.round(w * 0.65);
+            stage.classList.remove('is-finger-drag');
+            stage.classList.add('is-finger-snap');
+            stage.style.transform = 'translate3d(' + outX + 'px,0,0)';
+            stage.style.opacity = '0.25';
+            clearTimeout(stage._navT);
+            stage._navT = setTimeout(function () {
+              stage.classList.remove('is-finger-snap');
+              stage.style.transform = '';
+              stage.style.opacity = '';
+              navigateViewer(dir);
+            }, 150);
+          } else {
+            clearDrag();
+            navigateViewer(dir);
+          }
+          reset();
+        },
+        { passive: true }
+      );
+
+      stage.addEventListener(
+        'touchcancel',
+        function () {
+          if (locked) clearDrag({ snapBack: true });
+          else clearDrag();
+          reset();
+        },
+        { passive: true }
+      );
+    })();
+    const actionModal = $('#actionModal');
+    ['#actionClose', '#actionCancel'].forEach(function (selector) {
+      const button = $(selector);
+      if (button) button.addEventListener('click', closeActionSheet);
+    });
+    if (actionModal) {
+      actionModal.addEventListener('click', function (e) {
+        if (e.target === actionModal) closeActionSheet();
+      });
+    }
+    const actionSave = $('#actionSave');
+    if (actionSave) actionSave.addEventListener('click', saveActionDetails);
+    const actionDownload = $('#actionDownload');
+    if (actionDownload) actionDownload.addEventListener('click', function () {
+      if (state.actionItem) window.location.href = '/api/files/' + state.actionItem.id + '/download';
+    });
+    const actionRename = $('#actionRename');
+    if (actionRename) actionRename.addEventListener('click', function () {
+      const item = state.actionItem;
+      if (!item) return;
+      closeActionSheet();
+      renameFile(item.id);
+    });
+    const actionPin = $('#actionPin');
+    if (actionPin) actionPin.addEventListener('click', function () {
+      const item = state.actionItem;
+      if (!item) return;
+      closeActionSheet();
+      togglePin(item.id);
+    });
+    const actionTrash = $('#actionTrash');
+    if (actionTrash) actionTrash.addEventListener('click', function () {
+      const item = state.actionItem;
+      if (!item) return;
+      closeActionSheet();
+      deleteFile(item.id);
+    });
+    const actionRestore = $('#actionRestore');
+    if (actionRestore) actionRestore.addEventListener('click', function () {
+      const item = state.actionItem;
+      if (!item) return;
+      closeActionSheet();
+      restoreFile(item.id);
+    });
+    const tagSaveBtn = $('#tagSaveBtn');
+    if (tagSaveBtn) tagSaveBtn.addEventListener('click', saveTagsForCurrent);
+    const tagInput = $('#tagInput');
+    if (tagInput) {
+      tagInput.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          saveTagsForCurrent();
+        }
+      });
+    }
+    if (lb) {
+      lb.addEventListener('click', function (e) {
+        if (e.target === lb) closeViewer();
+        const chip = e.target.closest('[data-action="filter-tag"]');
+        if (chip) {
+          e.preventDefault();
+          const t = chip.getAttribute('data-tag');
+          if (t) {
+            closeViewer();
+            setTagFilter(t);
+          }
+        }
+      });
+    }
+
+    // Tag filter bar + storage "largest file" search (sidebar is outside .panel)
+    document.addEventListener('click', function (e) {
+      const clearBtn = e.target.closest('[data-action="clear-tag"]');
+      if (clearBtn) {
+        e.preventDefault();
+        setTagFilter('');
+        return;
+      }
+      const filterBtn = e.target.closest('.tag-filter-bar [data-action="filter-tag"]');
+      if (filterBtn) {
+        e.preventDefault();
+        const t = filterBtn.getAttribute('data-tag');
+        if (t) setTagFilter(state.tagFilter === t ? '' : t);
+        return;
+      }
+      const searchFileBtn = e.target.closest('[data-action="search-file"]');
+      if (searchFileBtn) {
+        e.preventDefault();
+        const name = searchFileBtn.getAttribute('data-name') || '';
+        if (!name) return;
+        const input = $('#searchInput');
+        if (input) input.value = name;
+        searchFiles(name);
+        if (!isDesktopSidebar()) closeSidebar();
+      }
+    });
+
+    document.addEventListener('keydown', function (e) {
+      const tag = (e.target && e.target.tagName) || '';
+      const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+
+      if (e.key === 'Escape') {
+        if ($('#confirmModal') && $('#confirmModal').classList.contains('is-open')) {
+          // handled by confirmAction key listener
+          return;
+        }
+        if ($('#passwordModal') && $('#passwordModal').classList.contains('is-open')) {
+          closePasswordModal();
+          return;
+        }
+        if ($('#actionModal') && $('#actionModal').classList.contains('is-open')) {
+          closeActionSheet();
+          return;
+        }
+        const anyModal = ['#totpModal', '#auditModal', '#dupModal', '#confirmModal', '#reauthModal', '#actionModal'].some(
+          function (s) {
+            const m = $(s);
+            return m && m.classList.contains('is-open');
+          }
+        );
+        if (anyModal) {
+          ['#totpModal', '#auditModal', '#dupModal', '#confirmModal'].forEach(
+            function (s) {
+              const m = $(s);
+              if (m && m.classList.contains('is-open')) closeModal(m);
+            }
+          );
+          return;
+        }
+        if ($('#lightbox') && $('#lightbox').classList.contains('is-open')) {
+          closeViewer();
+          return;
+        }
+        if ($('#sidebar') && $('#sidebar').classList.contains('is-open')) {
+          closeSidebar();
+          return;
+        }
+        if (state.selectMode || selectedIds().length) {
+          setSelectMode(false);
+          return;
+        }
+        closeViewer();
+        closeMenu();
+        return;
+      }
+      // Arrow browse in lightbox (photo/video only)
+      if (
+        ($('#lightbox') && $('#lightbox').classList.contains('is-open')) &&
+        !typing
+      ) {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          navigateViewer(-1);
+          return;
+        }
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          navigateViewer(1);
+          return;
+        }
+      }
+      if (typing) return;
+      if (e.key === '1') {
+        e.preventDefault();
+        setKind('all', { force: true });
+      } else if (e.key === '2') {
+        e.preventDefault();
+        setKind('photo', { force: true });
+      } else if (e.key === '3') {
+        e.preventDefault();
+        setKind('video', { force: true });
+      } else if (e.key === '4') {
+        e.preventDefault();
+        setKind('document', { force: true });
+      } else if (e.key === 'u' || e.key === 'U') {
+        pickFiles();
+      } else if (e.key === 't' || e.key === 'T') {
+        setKind('trash', { force: true });
+      } else if (e.key === 'r' || e.key === 'R') {
+        e.preventDefault();
+        Promise.all([loadFiles(), loadVaultStats()]).catch(function (err) {
+          toast(err.message);
+        });
+      } else if (e.key === 'b' || e.key === 'B') {
+        toggleSidebar();
+      }
+    });
+
+    bindSortDropdown();
+
+    (function bindInfiniteScroll() {
+      let scrollFrame = 0;
+      function checkNearBottom() {
+        scrollFrame = 0;
+        if (!state.hasMore || state.loadingMore) return;
+        const root = document.documentElement;
+        const nearBottom =
+          window.innerHeight + window.scrollY >= root.scrollHeight - 500;
+        if (nearBottom) loadMore();
+      }
+      window.addEventListener(
+        'scroll',
+        function () {
+          if (scrollFrame) return;
+          scrollFrame = window.requestAnimationFrame(checkNearBottom);
+        },
+        { passive: true }
+      );
+    })();
+
+    ensureCsrf()
+      .then(function () {
+        return api('/api/config', { timeout: 10000 }).catch(function () {
+          return null;
+        });
+      })
+      .then(function (cfg) {
+        if (cfg) {
+          if (cfg.idleLogoutMs && Number(cfg.idleLogoutMs) > 0) {
+            state.idleLogoutMs = Number(cfg.idleLogoutMs);
+          } else if (cfg.sessionMaxAgeMs && Number(cfg.sessionMaxAgeMs) > 0) {
+            state.idleLogoutMs = Number(cfg.sessionMaxAgeMs);
+          }
+          if (cfg.maxFileSize) state.config.maxFileSize = Number(cfg.maxFileSize);
+          if (cfg.maxChunkSize) state.config.maxChunkSize = Number(cfg.maxChunkSize);
+          if (cfg.recommendedChunkSize) {
+            state.config.recommendedChunkSize = Number(cfg.recommendedChunkSize);
+          }
+          if (cfg.directUploadMaxBytes) {
+            state.config.directUploadMaxBytes = Number(cfg.directUploadMaxBytes);
+          }
+          if (cfg.maxFilesPerRequest) {
+            state.config.maxFilesPerRequest = Number(cfg.maxFilesPerRequest);
+          }
+          if (cfg.notesMaxLen) state.config.notesMaxLen = Number(cfg.notesMaxLen);
+        }
+        startIdleWatch();
+        // files + stats + storage on first paint (storage was only on 60s timer / after upload)
+        return Promise.all([
+          loadFiles(),
+          loadVaultStats(),
+          loadStorage(true),
+          loadTagCloud(true),
+        ]);
+      })
+      .catch(function (err) {
+        if (err && err.message !== 'Unauthorized') toast(err.message);
+        const text = $('#storageText');
+        if (text) {
+          const t = (text.textContent || '').trim();
+          if (t === 'Loading...' || t === 'Loading…' || t.indexOf('Loading') === 0) {
+            text.textContent = 'Storage unavailable';
+          }
+        }
+      });
+    // Refresh storage only while tab is active & not idle (avoids keeping session forever)
+    setInterval(function () {
+      if (document.visibilityState !== 'visible') return;
+      if (idleMs() >= state.idleLogoutMs) return;
+      if (idleMs() > 2 * 60 * 1000) return; // skip background-ish idle
+      loadStorage();
+      loadVaultStats();
+    }, 60000);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', onReady);
+  } else {
+    onReady();
+  }
+})();
