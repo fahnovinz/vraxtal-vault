@@ -1,11 +1,36 @@
 # VRAXTAL VAULT
 
-**Self-hosted personal vault** for documents, photos, and videos — encrypted at rest, loopback-only app, public access via Cloudflare Tunnel (or any reverse proxy).
+**Flagship product of the [INZ Ecosystem](https://github.com/fahnovinz/inz-ecosystem)** — self-hosted personal vault for documents, photos, and videos. Encrypted at rest, loopback-only app, public access via Cloudflare Tunnel (or any reverse proxy).
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/node-24.x-brightgreen.svg)](package.json)
+[![Part of](https://img.shields.io/badge/part_of-INZ_Ecosystem-0ea5e9.svg)](https://github.com/fahnovinz/inz-ecosystem)
+[![Flagship](https://img.shields.io/badge/INZ-flagship_product-111827.svg)](https://github.com/fahnovinz/inz-ecosystem/tree/main/packages/vraxtal-vault)
 
 > Live demo instance (maintainer): [vault.vraxtal.site](https://vault.vraxtal.site) — private; not a shared sandbox.
+
+```text
+  INZ Ecosystem  ──★──  VRAXTAL VAULT (this repo)
+       │                     encrypted personal vault
+       └── inz CLI           stats · health · badges · products
+```
+
+## Part of INZ Ecosystem
+
+This app is the **production product** of [INZ Ecosystem](https://github.com/fahnovinz/inz-ecosystem): privacy-first software you can run on a small VPS, audit end-to-end, and use as a reference for serious open-source shipping (including AI-assisted engineering with human verification).
+
+```bash
+# Catalog + health from the ecosystem CLI
+git clone https://github.com/fahnovinz/inz-ecosystem.git
+node inz-ecosystem/bin/inz.js products
+node inz-ecosystem/bin/inz.js health fahnovinz/vraxtal-vault
+```
+
+| Resource | Link |
+|----------|------|
+| Ecosystem home | [fahnovinz/inz-ecosystem](https://github.com/fahnovinz/inz-ecosystem) |
+| Product card | [packages/vraxtal-vault](https://github.com/fahnovinz/inz-ecosystem/tree/main/packages/vraxtal-vault) |
+| Story / AI-event pitch | [docs/ecosystem.md](https://github.com/fahnovinz/inz-ecosystem/blob/main/docs/ecosystem.md) |
 
 ## Features
 
@@ -100,9 +125,23 @@ See **[SECURITY.md](SECURITY.md)** for reporting and hardening notes.
 - `app/data/files/`, thumbs, staging
 - Tunnel credentials, private keys, `.env`
 
+## Why this project (portfolio / AI events)
+
+VRAXTAL VAULT is designed as a **teachable, production-shaped** open-source system:
+
+| Pillar | Detail |
+|--------|--------|
+| **Privacy** | Personal media stays on infrastructure you control |
+| **Crypto & auth** | AES-256-GCM, scrypt wrap, bcrypt, sessions, CSRF |
+| **Ops** | systemd, backups, loopback bind, tunnel edge |
+| **OSS hygiene** | MIT, no secrets in git, SECURITY.md, tests |
+| **AI-assisted craft** | Built for long-context coding workflows with human verification — never paste production secrets into models |
+
+Use it as a reference for privacy software, self-hosting, and responsible AI-assisted engineering. Ecosystem narrative: [INZ docs/ecosystem.md](https://github.com/fahnovinz/inz-ecosystem/blob/main/docs/ecosystem.md).
+
 ## License
 
-[MIT](LICENSE) © 2026 fahnovinz / VRAXTAL
+[MIT](LICENSE) © 2026 fahnovinz / VRAXTAL · Product of [INZ Ecosystem](https://github.com/fahnovinz/inz-ecosystem)
 
 ## Contributing
 

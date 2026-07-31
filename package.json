@@ -2,7 +2,7 @@
   "name": "vraxtal-vault",
   "version": "2.2.0",
   "private": false,
-  "description": "VRAXTAL VAULT — self-hosted encrypted personal file vault (documents, photos, video)",
+  "description": "VRAXTAL VAULT — flagship product of INZ Ecosystem: self-hosted encrypted personal file vault (documents, photos, video)",
   "license": "MIT",
   "author": "fahnovinz",
   "homepage": "https://github.com/fahnovinz/vraxtal-vault#readme",
@@ -20,7 +20,10 @@
     "file-manager",
     "privacy",
     "cloudflare-tunnel",
-    "vraxtal"
+    "vraxtal",
+    "inz-ecosystem",
+    "aes-256-gcm",
+    "personal-vault"
   ],
   "scripts": {
     "start": "node app/server.js",
