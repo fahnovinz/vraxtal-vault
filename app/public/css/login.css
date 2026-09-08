@@ -1,32 +1,31 @@
-/* VRAXTAL VAULT - Login (terminal navy + amber classic) */
-@import url('https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+/* VRAXTAL VAULT - Login (unified Material 3 dark theme, matches vault.html) */
 
 :root {
-  --bg: #0a0e1a;
-  --panel: #12182b;
-  --panel-border: #1f2942;
-  --surface: #12182b;
-  --surface-2: #141b32;
-  --accent: #c9a227;
-  --amber: #c9a227;
-  --amber-dim: #7d6a2e;
-  --accent-soft: rgba(201, 162, 39, 0.12);
-  --accent-glow: rgba(201, 162, 39, 0.34);
-  --text: #e8e6df;
-  --text-soft: #9aa3b8;
-  --text-dim: #6b7488;
-  --border: rgba(31, 41, 66, 0.9);
-  --border-focus: rgba(201, 162, 39, 0.55);
-  --error: #b23a3a;
-  --red-glow: #b23a3a;
-  --success: #7FA66B;
-  --radius: 6px;
-  --radius-sm: 4px;
-  --radius-xs: 4px;
-  --font: 'IBM Plex Mono', ui-monospace, monospace;
-  --font-display: 'Space Mono', 'IBM Plex Mono', ui-monospace, monospace;
+  --bg: #111318;
+  --panel: #1d2026;
+  --panel-border: rgba(216, 226, 255, 0.1);
+  --surface: #1d2026;
+  --surface-2: #282c35;
+  --accent: #1a73e8;
+  --amber: #1a73e8;
+  --amber-dim: #8ab4f8;
+  --accent-soft: rgba(26, 115, 232, 0.14);
+  --accent-glow: rgba(26, 115, 232, 0.34);
+  --text: #f0f1f7;
+  --text-soft: #c3c7d1;
+  --text-dim: #8f96a3;
+  --border: rgba(216, 226, 255, 0.1);
+  --border-focus: rgba(138, 180, 248, 0.55);
+  --error: #ffb4ab;
+  --red-glow: #ffb4ab;
+  --success: #34a853;
+  --radius: 16px;
+  --radius-sm: 12px;
+  --radius-xs: 10px;
+  --font: Inter, Roboto, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: Inter, Roboto, system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: 'IBM Plex Mono', ui-monospace, monospace;
-  --stencil: 'Space Mono', ui-monospace, monospace;
+  --stencil: Inter, Roboto, system-ui, -apple-system, "Segoe UI", sans-serif;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
@@ -100,40 +99,10 @@ input, textarea, select { font-size: 16px; }
     calc(16px + var(--safe-left));
   background-color: var(--bg);
   background-image:
-    linear-gradient(rgba(201, 162, 39, 0.035) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(201, 162, 39, 0.035) 1px, transparent 1px);
+    linear-gradient(rgba(138, 180, 248, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(138, 180, 248, 0.035) 1px, transparent 1px);
   background-size: 42px 42px;
   overflow: auto;
-}
-
-.grain {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  opacity: 0.05;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-  mix-blend-mode: overlay;
-  z-index: 0;
-}
-
-.scanlines {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-  background: repeating-linear-gradient(
-    to bottom,
-    rgba(255, 255, 255, 0.025) 0px,
-    rgba(255, 255, 255, 0.025) 1px,
-    transparent 2px,
-    transparent 4px
-  );
-  animation: scanshift 6s linear infinite;
-}
-
-@keyframes scanshift {
-  from { background-position-y: 0; }
-  to { background-position-y: 100px; }
 }
 
 .clearance {
@@ -176,25 +145,12 @@ input, textarea, select { font-size: 16px; }
   padding: 40px 32px 32px;
   background: linear-gradient(180deg, #141b32, #0d1122);
   border: 1px solid var(--panel-border);
-  border-radius: 6px;
+  border-radius: var(--radius);
   box-shadow:
-    0 0 0 1px rgba(201, 162, 39, 0.06),
+    0 0 0 1px rgba(26, 115, 232, 0.06),
     0 30px 60px rgba(0, 0, 0, 0.6),
     inset 0 1px 0 rgba(255, 255, 255, 0.02);
 }
-
-.corner {
-  position: absolute;
-  width: 14px;
-  height: 14px;
-  border: 1px solid var(--amber-dim);
-  opacity: 0.5;
-  pointer-events: none;
-}
-.corner.tl { top: -1px; left: -1px; border-right: none; border-bottom: none; }
-.corner.tr { top: -1px; right: -1px; border-left: none; border-bottom: none; }
-.corner.bl { bottom: -1px; left: -1px; border-right: none; border-top: none; }
-.corner.br { bottom: -1px; right: -1px; border-left: none; border-top: none; }
 
 /* Logo — pure circular seal, no UI frame / border / glow */
 .seal {
@@ -283,7 +239,7 @@ input[type='password'] {
   width: 100%;
   background: #0a0e1c;
   border: 1px solid #232e4a;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   padding: 14px 16px;
   color: var(--amber);
   -webkit-text-fill-color: var(--amber);
@@ -313,7 +269,7 @@ input[type='password']::placeholder {
 
 input[type='password']:focus {
   border-color: var(--amber);
-  box-shadow: 0 0 0 1px rgba(201, 162, 39, 0.3), 0 0 18px rgba(201, 162, 39, 0.25);
+  box-shadow: 0 0 0 1px rgba(26, 115, 232, 0.3), 0 0 18px rgba(26, 115, 232, 0.25);
   transform: none;
 }
 
@@ -323,12 +279,12 @@ input[type='password']:focus {
   padding: 15px;
   background: var(--amber);
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius);
   font-family: var(--stencil);
   font-weight: 700;
   font-size: 13px;
   letter-spacing: 3px;
-  color: #0a0e1a;
+  color: #fff;
   cursor: pointer;
   position: relative;
   overflow: hidden;
@@ -339,7 +295,7 @@ input[type='password']:focus {
 
 .btn-auth:hover:not(:disabled) {
   transform: none;
-  box-shadow: 0 0 24px rgba(201, 162, 39, 0.4);
+  box-shadow: 0 0 24px rgba(26, 115, 232, 0.4);
 }
 
 .btn-auth:active:not(:disabled) {
@@ -396,7 +352,6 @@ input[type='password']:focus {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .scanlines,
   .clearance .dot,
   .btn-auth::after {
     animation: none;
@@ -438,9 +393,9 @@ input[type='password']:focus {
   gap: 12px;
   padding: 12px 14px;
   background: linear-gradient(180deg, #141b32, #0d1122);
-  border: 1px solid rgba(201, 162, 39, 0.35);
-  border-radius: 8px;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55), 0 0 24px rgba(201, 162, 39, 0.08);
+  border: 1px solid rgba(26, 115, 232, 0.35);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55), 0 0 24px rgba(26, 115, 232, 0.08);
   animation: pwaSlide 0.28s var(--ease) both;
 }
 @keyframes pwaSlide {
@@ -476,9 +431,9 @@ input[type='password']:focus {
   min-height: 36px;
   padding: 8px 12px;
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   background: var(--amber);
-  color: #0a0e1a;
+  color: #fff;
   font-family: var(--stencil);
   font-size: 11px;
   font-weight: 700;
@@ -492,7 +447,7 @@ input[type='password']:focus {
   display: grid;
   place-items: center;
   border: 1px solid var(--panel-border);
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   color: var(--text-dim);
   font-size: 18px;
   line-height: 1;
@@ -767,13 +722,13 @@ html.is-standalone .pwa-install { display: none !important; }
 }
 
 .code-btn.primary {
-  color: #0a0e1a;
+  color: #fff;
   background: var(--accent);
   border-color: var(--accent);
-  box-shadow: 0 4px 16px rgba(201, 162, 39, 0.22);
+  box-shadow: 0 4px 16px rgba(26, 115, 232, 0.22);
 }
 .code-btn.primary:hover:not(:disabled) {
-  box-shadow: 0 6px 20px rgba(201, 162, 39, 0.32);
+  box-shadow: 0 6px 20px rgba(26, 115, 232, 0.32);
 }
 
 /* Subtle secondary link — not a competing full button */
@@ -820,7 +775,7 @@ body.code-modal-open {
 
 /* CSS portrait force when OS still rotates (see vault style.css notes) */
 html.portrait-css-lock {
-  background: #0a0e1a !important;
+  background: var(--bg) !important;
   overflow: hidden !important;
   width: 100% !important;
   height: 100% !important;
