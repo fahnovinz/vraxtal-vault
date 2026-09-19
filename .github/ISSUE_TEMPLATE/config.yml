@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/fahnovinz/vraxtal-vault/security/advisories/new
+    about: Report privately via GitHub Security Advisories — never in a public issue.
+  - name: INZ Ecosystem
+    url: https://github.com/fahnovinz/inz-ecosystem
+    about: Questions about the wider ecosystem and the inz CLI tools.

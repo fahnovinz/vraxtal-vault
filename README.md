@@ -3,7 +3,8 @@
 **Flagship product of the [INZ Ecosystem](https://github.com/fahnovinz/inz-ecosystem)** — self-hosted personal vault for documents, photos, and videos. Encrypted at rest, loopback-only app, public access via Cloudflare Tunnel (or any reverse proxy).
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Node.js](https://img.shields.io/badge/node-24.x-brightgreen.svg)](package.json)
+[![CI](https://github.com/fahnovinz/vraxtal-vault/actions/workflows/ci.yml/badge.svg)](https://github.com/fahnovinz/vraxtal-vault/actions/workflows/ci.yml)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D22-brightgreen.svg)](package.json)
 [![Part of](https://img.shields.io/badge/part_of-INZ_Ecosystem-0ea5e9.svg)](https://github.com/fahnovinz/inz-ecosystem)
 [![Flagship](https://img.shields.io/badge/INZ-flagship_product-111827.svg)](https://github.com/fahnovinz/inz-ecosystem/tree/main/packages/vraxtal-vault)
 
@@ -54,30 +55,29 @@ node inz-ecosystem/bin/inz.js health fahnovinz/vraxtal-vault
 
 ## Quick start (local)
 
-**Requirements:** Node.js **24.x**, build tools for `better-sqlite3` / `sharp` (on Windows: Visual Studio Build Tools; on Linux: `build-essential` + Python).
+**Requirements:** Node.js **22+** (production runs 24.x), build tools for `better-sqlite3` / `sharp` (on Windows: Visual Studio Build Tools; on Linux: `build-essential` + Python).
 
 ```bash
 git clone https://github.com/fahnovinz/vraxtal-vault.git
 cd vraxtal-vault
 npm ci
-```
 
-Create secrets (first run needs a real `secrets.json` — use the VPS helper or craft from the example):
-
-```bash
-# Shape only — do NOT use placeholders in production
-cp app/data/secrets.example.json app/data/secrets.json
-# Then run deploy/setup-secrets-vps.sh on a server, or generate bcrypt + wrap yourself
-```
-
-```bash
-npm start
-# → http://127.0.0.1:3002
-```
-
-```bash
+npm run init:secrets    # master password + bcrypt hash + wrapped data key
+npm start               # → http://127.0.0.1:3002
 npm test
 ```
+
+`npm run init:secrets` writes a real `app/data/secrets.json` (mode `0600`) with a
+**fresh data key**, so never run it against a directory that already holds
+uploads — those files become unreadable. On a server, use the root helper
+instead:
+
+```bash
+sudo bash deploy/setup-secrets-vps.sh
+```
+
+`app/data/secrets.example.json` documents the file's shape only. Its
+placeholders are not valid credentials — copying it will not let you log in.
 
 ## Project layout
 
@@ -90,6 +90,7 @@ vraxtal-vault/
 │   ├── public/          # UI (PWA)
 │   └── data/            # secrets.example only in git — runtime data is local
 ├── deploy/              # install, backup, systemd, tunnel helpers
+├── scripts/             # local dev helpers (init-secrets, codex training)
 ├── test/                # node:test regression suite
 └── package.json
 ```
@@ -145,8 +146,16 @@ Use it as a reference for privacy software, self-hosting, and responsible AI-ass
 
 ## Contributing
 
-Issues and PRs welcome. Please:
+Issues and PRs welcome — read **[CONTRIBUTING.md](CONTRIBUTING.md)** first. The
+short version:
 
 1. Do not include production secrets, real tunnel IDs, or user files in patches.
-2. Keep the app loopback-only by default.
+2. Keep the app loopback-only by default, and keep the security invariants in
+   CONTRIBUTING.md intact.
 3. Run `npm test` before opening a PR.
+
+CI runs the suite on Node 22 and 24, syntax-checks every file, boots the server
+as a smoke test, fails if runtime secrets are ever committed, and audits
+production dependencies.
+
+Release notes: [CHANGELOG.md](CHANGELOG.md) · Conduct: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)

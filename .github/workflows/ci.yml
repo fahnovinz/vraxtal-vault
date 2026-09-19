@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 24 is what production runs; 22 is the supported floor.
+        node: ["22", "24"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Syntax check
+        run: |
+          shopt -s globstar nullglob
+          for file in app/**/*.js deploy/*.js scripts/*.js test/*.js; do
+            node --check "$file"
+          done
+        shell: bash
+
+      - name: Run tests
+        run: npm test
+
+      - name: Boot smoke test
+        env:
+          VAULT_PASSWORD: ci-smoke-test-password
+        run: |
+          node scripts/init-secrets.js --force
+          node app/server.js &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+
+          for _ in $(seq 1 30); do
+            if curl -fsS -o /dev/null http://127.0.0.1:3002/; then
+              echo "Server responded on 127.0.0.1:3002"
+              exit 0
+            fi
+            sleep 1
+          done
+
+          echo "Server did not come up within 30s"
+          exit 1
+        shell: bash
+
+  secrets-hygiene:
+    name: No secrets committed
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Reject tracked runtime secrets and vault data
+        run: |
+          blocked=$(git ls-files \
+            'app/data/secrets.json' \
+            'app/data/brankas.db*' \
+            'app/data/files/*' \
+            'app/data/thumbs/*' \
+            '*.pem' '*.key' '.env' '.env.*')
+          blocked=$(echo "$blocked" | grep -v '\.gitkeep$' | grep -v '^$' || true)
+          if [ -n "$blocked" ]; then
+            echo "These files must never be committed:"
+            echo "$blocked"
+            exit 1
+          fi
+          echo "No runtime secrets or vault data tracked."
+        shell: bash
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Audit production dependencies (fail on high or critical)
+        run: npm audit --omit=dev --audit-level=high

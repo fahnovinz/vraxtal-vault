@@ -2,7 +2,7 @@
   "name": "vraxtal-vault",
   "version": "2.2.0",
   "private": false,
-  "description": "VRAXTAL VAULT — flagship product of INZ Ecosystem: self-hosted encrypted personal file vault (documents, photos, video)",
+  "description": "VRAXTAL VAULT \u2014 flagship product of INZ Ecosystem: self-hosted encrypted personal file vault (documents, photos, video)",
   "license": "MIT",
   "author": "fahnovinz",
   "homepage": "https://github.com/fahnovinz/vraxtal-vault#readme",
@@ -28,20 +28,21 @@
   "scripts": {
     "start": "node app/server.js",
     "dev": "node app/server.js",
+    "init:secrets": "node scripts/init-secrets.js",
     "test": "node --test test/*.test.js"
   },
   "engines": {
-    "node": ">=24.0.0 <25"
+    "node": ">=22.0.0"
   },
   "dependencies": {
     "archiver": "^8.0.0",
     "bcryptjs": "^2.4.3",
     "better-sqlite3": "^12.11.1",
-    "compression": "^1.7.5",
-    "express": "^4.21.2",
+    "compression": "^1.8.2",
+    "express": "^4.22.3",
     "express-session": "^1.18.1",
-    "multer": "^2.2.0",
-    "sharp": "^0.33.5",
+    "multer": "^2.4.0",
+    "sharp": "^0.35.4",
     "uuid": "^11.0.3"
   }
 }
