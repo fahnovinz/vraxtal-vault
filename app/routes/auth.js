@@ -30,7 +30,12 @@ function mountAuthRoutes(app, ctx) {
     generateCsrfToken,
     fileCrypto,
     sessionStore,
-    COOKIE_SECURE,
+    sessionCookieName = 'brankas.sid',
+    sessionCookieOptions = { path: '/', httpOnly: true, sameSite: 'strict' },
+    maxPasswordBytes = Infinity,
+    authGate,
+    username,
+    rememberAccount,
     checkLoginRate,
     recordLoginFail,
     clearLoginFails,
@@ -49,7 +54,7 @@ function mountAuthRoutes(app, ctx) {
     }
     if (!req.session) return;
     const now = Date.now();
-    req.session.user = 'owner';
+    req.session.user = username;
     req.session.authAt = now;
     req.session.reauthAt = now;
     try {
@@ -80,13 +85,18 @@ function mountAuthRoutes(app, ctx) {
 
   // Express 4 does not catch rejected promises from async handlers — a
   // rejection (e.g. bcrypt on a corrupt stored hash) would crash the process.
-  const ah = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+  const ah = (fn) => (req, res, next) => {
+    return Promise.resolve(authGate ? authGate(req, res, fn) : fn(req, res, next)).catch(next);
+  };
 
   app.get('/api/auth/verify', requireAuth, (_req, res) => {
-    return res.json({ ok: true, user: 'owner', encryptionUnlocked: true });
+    return res.json({ ok: true, user: _req.session.user, encryptionUnlocked: true });
   });
 
   app.post('/api/login', ah(async (req, res) => {
+    if (req.body?.username !== username) {
+      return res.status(401).json({ error: 'Nama pengguna atau password salah.' });
+    }
     const ip = getClientIp(req);
     const rate = checkLoginRate(ip);
     if (!rate.ok) {
@@ -103,14 +113,14 @@ function mountAuthRoutes(app, ctx) {
     if (!password || typeof password !== 'string') {
       return res.status(400).json({ error: 'Password wajib diisi' });
     }
-    if (password.length > 200) {
+    if (password.length > 200 || Buffer.byteLength(password, 'utf8') > maxPasswordBytes) {
       recordLoginFail(ip);
       return res.status(400).json({ error: 'Password terlalu panjang' });
     }
     const ok = await bcrypt.compare(password, secrets.passwordHash);
     if (!ok) {
       recordLoginFail(ip);
-      return res.status(401).json({ error: 'Password salah' });
+      return res.status(401).json({ error: 'Nama pengguna atau password salah.' });
     }
 
     let usedRecovery = false;
@@ -225,8 +235,10 @@ function mountAuthRoutes(app, ctx) {
       if (usedRecovery) how = 'password+recovery+unwrap';
       else if (usedTotp) how = 'password+2fa+unwrap';
       audit(ip, 'login_ok', how);
+      rememberAccount(res, username);
       res.json({
         ok: true,
+        vaultUrl: `/drive/${username}/vault`,
         csrfToken: req.session.csrfToken,
         encryptionUnlocked: true,
       });
@@ -341,12 +353,7 @@ function mountAuthRoutes(app, ctx) {
         if (typeof maybeClearVaultKeyAfterSessionEnd === 'function') {
           maybeClearVaultKeyAfterSessionEnd(generation);
         }
-        res.clearCookie('brankas.sid', {
-          path: '/',
-          httpOnly: true,
-          secure: COOKIE_SECURE,
-          sameSite: 'strict',
-        });
+        res.clearCookie(sessionCookieName, sessionCookieOptions);
         res.json({ ok: true });
       };
       if (req.session) return req.session.destroy(() => finish());
@@ -429,12 +436,7 @@ function mountAuthRoutes(app, ctx) {
         setSealMigrateScheduled(false);
       }
       const clearCookieAndReply = () => {
-        res.clearCookie('brankas.sid', {
-          path: '/',
-          httpOnly: true,
-          secure: COOKIE_SECURE,
-          sameSite: 'strict',
-        });
+        res.clearCookie(sessionCookieName, sessionCookieOptions);
         res.json({
           ok: true,
           keepCurrent: false,
@@ -493,7 +495,7 @@ function mountAuthRoutes(app, ctx) {
         softWarning: newPassword.length < 16,
       });
     }
-    if (newPassword.length > 200) {
+    if (newPassword.length > 200 || Buffer.byteLength(newPassword, 'utf8') > maxPasswordBytes) {
       return res.status(400).json({ error: 'Password baru terlalu panjang' });
     }
     if (confirmPassword != null && newPassword !== confirmPassword) {
@@ -542,12 +544,7 @@ function mountAuthRoutes(app, ctx) {
     } catch (err) {
       console.error('sessionStore.clear after password change:', err.message);
       fileCrypto.clearFileKey();
-      res.clearCookie('brankas.sid', {
-        path: '/',
-        httpOnly: true,
-        secure: COOKIE_SECURE,
-        sameSite: 'strict',
-      });
+      res.clearCookie(sessionCookieName, sessionCookieOptions);
       return res.status(500).json({
         error: 'Password berubah, tapi sesi lama gagal dicabut. Login ulang.',
       });
@@ -570,12 +567,7 @@ function mountAuthRoutes(app, ctx) {
         if (err) {
           console.warn('session regenerate after password change:', err.message);
           fileCrypto.clearFileKey();
-          res.clearCookie('brankas.sid', {
-            path: '/',
-            httpOnly: true,
-            secure: COOKIE_SECURE,
-            sameSite: 'strict',
-          });
+          res.clearCookie(sessionCookieName, sessionCookieOptions);
           return res.status(500).json({
             error: 'Password berhasil diubah tapi gagal membuat sesi baru. Login ulang.',
           });

@@ -4,8 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="screen-orientation" content="portrait" />
-  <meta name="theme-color" content="#111318" media="(prefers-color-scheme: dark)" />
-  <meta name="theme-color" content="#111318" />
+  <meta name="theme-color" content="#0a0e1a" />
   <meta name="color-scheme" content="dark" />
   <meta name="robots" content="noindex, nofollow" />
   <meta name="description" content="VRAXTAL VAULT" />
@@ -16,17 +15,17 @@
   <meta name="application-name" content="VAULT" />
   <meta name="format-detection" content="telephone=no" />
   <meta property="og:title" content="VRAXTAL VAULT" />
-  <meta property="og:image" content="/branding/og-image.png?v=75" />
+  <meta property="og:image" content="/branding/og-image.png?v=135" />
   <title>VRAXTAL VAULT</title>
-  <link rel="icon" type="image/png" sizes="32x32" href="/branding/favicon-32.png?v=75" />
-  <link rel="icon" type="image/png" sizes="16x16" href="/branding/favicon-16.png?v=75" />
-  <link rel="apple-touch-icon" sizes="180x180" href="/branding/apple-touch-icon.png?v=75" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/branding/favicon-32.png?v=135" />
+  <link rel="icon" type="image/png" sizes="16x16" href="/branding/favicon-16.png?v=135" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/branding/apple-touch-icon.png?v=135" />
   <link rel="manifest" href="/manifest.json" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/css/style.css?v=125" />
-  <link rel="stylesheet" href="/css/material.css?v=125" />
+  <link rel="stylesheet" href="/css/style.css?v=135" />
+  <link rel="stylesheet" href="/css/material.css?v=135" />
 </head>
 <body class="vault-page material-app-v2">
   <!-- Phone landscape lock gate -->
@@ -49,12 +48,12 @@
           <picture>
             <source
               type="image/webp"
-              srcset="/branding/logo-64.webp?v=61 64w, /branding/logo-128.webp?v=61 128w, /branding/logo-256.webp?v=61 256w"
+              srcset="/branding/logo-64.webp?v=135 64w, /branding/logo-128.webp?v=135 128w, /branding/logo-256.webp?v=135 256w"
               sizes="32px"
             />
             <img
-              src="/branding/logo-128.png?v=61"
-              srcset="/branding/logo-64.png?v=61 64w, /branding/logo-128.png?v=61 128w, /branding/logo-256.png?v=61 256w"
+              src="/branding/logo-128.png?v=135"
+              srcset="/branding/logo-64.png?v=135 64w, /branding/logo-128.png?v=135 128w, /branding/logo-256.png?v=135 256w"
               sizes="32px"
               width="32"
               height="32"
@@ -172,7 +171,6 @@
   </aside>
 
   <div class="vault-shell">
-    <!-- Material app bar -->
     <header class="topbar">
       <div class="topbar-left">
         <button type="button" class="icon-btn-bar" id="sidebarToggle" aria-label="Show sidebar" title="Show / hide sidebar" aria-controls="sidebar" aria-expanded="false">
@@ -180,130 +178,85 @@
             <path d="M4 7h16M4 12h16M4 17h16"/>
           </svg>
         </button>
-        <div class="topbar-shield" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l8 4v5c0 5-3.4 8-8 9-4.6-1-8-4-8-9V7l8-4z"/><path d="M9 12l2 2 4-4"/></svg>
-        </div>
-        <div class="topbar-title-wrap">
-          <h1 class="topbar-page-title">Vault Rahasia</h1>
-          <span id="metaCountTop" class="meta-count topbar-meta">Personal cloud terenkripsi</span>
-        </div>
+      </div>
+      <div class="workspace-brand">
+        <img src="/branding/logo-128.webp?v=135" width="40" height="40" alt="" decoding="async" />
+        <span>VRAXTAL <strong>VAULT</strong></span>
       </div>
       <div class="topbar-right">
-        <button type="button" id="uploadBtn" class="btn-primary topbar-upload" title="Upload">
+        <button type="button" id="uploadBtn" class="btn-primary topbar-upload" title="Unggah file" aria-label="Unggah file">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-          <span class="label">Upload</span>
+          <span class="label">Unggah</span>
         </button>
       </div>
     </header>
 
-    <section class="vault-overview" aria-labelledby="vaultHeroTitle">
-      <div class="vault-screen-head">
-        <div class="vault-screen-title">
-          <div class="vault-screen-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l8 4v5c0 5-3.4 8-8 9-4.6-1-8-4-8-9V7l8-4z"/><path d="M8.8 12.2l2.1 2.1 4.5-4.7"/></svg>
-          </div>
-          <div>
-            <p>PRIVATE CLOUD</p>
-            <h2 id="vaultHeroTitle">Vault Rahasia</h2>
-            <span>AES-256-GCM at-rest &middot; sesi terautentikasi</span>
-          </div>
+    <section class="workspace-summary" aria-labelledby="workspaceTitle">
+      <div class="workspace-intro">
+        <h1 id="workspaceTitle">Koleksi Vault</h1>
+        <p id="metaCountTop" class="workspace-count" aria-live="polite">Memuat koleksi&hellip;</p>
+      </div>
+      <div class="workspace-metrics">
+        <div class="workspace-metric">
+          <span>Ruang Vault</span>
+          <strong id="workspaceVaultUsed">&mdash;</strong>
+          <small id="workspaceDiskFree">Memeriksa disk&hellip;</small>
         </div>
-        <button type="button" class="vault-lock-icon" id="lockVaultBtn" title="Akhiri sesi dan kunci vault" aria-label="Kunci vault">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 018 0v3"/></svg>
+        <button type="button" class="workspace-metric workspace-security" id="workspaceServerBtn" aria-haspopup="dialog">
+          <span>Server &amp; enkripsi</span>
+          <strong id="workspaceEncryption">Memeriksa&hellip;</strong>
+          <small id="workspaceEncryptionState">Status Vault</small>
         </button>
-      </div>
-
-      <div class="vault-overview-grid">
-        <article class="vault-security-banner">
-          <div class="vault-banner-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 4v5c0 5-3.4 8-8 9-4.6-1-8-4-8-9V7l8-4z"/><path d="M9 12l2 2 4-4"/></svg>
-          </div>
-          <div>
-            <strong>Perlindungan aktif</strong>
-            <p>Isi file terenkripsi di server dan didekripsi streaming hanya saat sesi Vault aktif.</p>
-            <div class="vault-security-badges" aria-label="Status keamanan">
-              <span class="security-chip is-success" id="heroEncryptionStatus"><span class="chip-dot"></span>Memeriksa enkripsi</span>
-              <span class="security-chip" id="heroBackupStatus"><span class="chip-dot"></span>Memeriksa backup</span>
-            </div>
-          </div>
-        </article>
-
-        <article class="main-storage-card" aria-label="Pemakaian storage VPS">
-          <div class="main-storage-head">
-            <div class="main-storage-title">
-              <span class="main-storage-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 16a4 4 0 01.8-7.9A6 6 0 0117.4 9 3.5 3.5 0 0117 16H5z"/><path d="M9 12l2 2 4-4"/></svg>
-              </span>
-              <div><strong>Server VPS Storage</strong><small>vault.vraxtal.site</small></div>
-            </div>
-            <span class="encryption-pill"><span aria-hidden="true">&#128274;</span> AES-256</span>
-          </div>
-          <div class="main-storage-track" aria-hidden="true"><span id="mainStorageFill" style="width:0%"></span></div>
-          <div class="main-storage-values">
-            <span id="mainStorageCaption">Memuat kapasitas&hellip;</span>
-            <strong id="mainStoragePct">0%</strong>
-          </div>
-          <div class="main-storage-footer">
-            <span id="mainVaultBytes">Vault &mdash;</span>
-            <button type="button" id="serverCenterBtn">Kelola VPS <span aria-hidden="true">&rsaquo;</span></button>
-          </div>
-        </article>
       </div>
     </section>
 
-    <section class="library-heading" aria-labelledby="libraryTitle">
-      <div>
-        <p>KOLEKSI TERENKRIPSI</p>
-        <h2 id="libraryTitle">Semua Berkas</h2>
+    <div class="workspace-controls">
+      <div class="search-row" id="searchRow">
+        <div class="search-wrap">
+          <svg class="search-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+          <input
+            type="search"
+            id="searchInput"
+            placeholder="Cari nama, catatan, atau tag&hellip;"
+            maxlength="160"
+            autocomplete="off"
+            enterkeyhint="search"
+            aria-label="Cari file di Vault"
+          />
+          <button type="button" class="search-clear" id="searchClear" hidden aria-label="Hapus pencarian">&times;</button>
+        </div>
       </div>
-      <span id="libraryCount">0 item</span>
-    </section>
-
-    <div class="toolbar">
-      <div class="kind-filter" id="kindFilter" role="tablist" aria-label="Filter by type">
-        <!-- Sliding active pill &mdash; follows finger during kind swipe -->
-        <span class="kind-pill" id="kindPill" aria-hidden="true"></span>
-        <button type="button" class="kind-chip active" data-kind="all" role="tab" aria-selected="true">All</button>
-        <button type="button" class="kind-chip" data-kind="photo" role="tab" aria-selected="false">Photo</button>
-        <button type="button" class="kind-chip" data-kind="video" role="tab" aria-selected="false">Video</button>
-        <button type="button" class="kind-chip" data-kind="document" role="tab" aria-selected="false">Docs</button>
-      </div>
-      <div class="sort-dropdown" id="sortDropdown">
-        <button
-          type="button"
-          class="sort-trigger"
-          id="sortTrigger"
-          aria-haspopup="listbox"
-          aria-expanded="false"
-          aria-controls="sortMenu"
-          aria-label="Sort"
-        >
-          <span class="sort-trigger-label" id="sortLabel">Newest</span>
-          <span class="sort-caret" aria-hidden="true"></span>
-        </button>
-        <ul class="sort-menu" id="sortMenu" role="listbox" aria-label="Sort options" tabindex="-1">
-          <li role="option" class="sort-option" data-value="newest" aria-selected="true">Newest</li>
-          <li role="option" class="sort-option" data-value="oldest" aria-selected="false">Oldest</li>
-          <li role="option" class="sort-option" data-value="name" aria-selected="false">Name A-Z</li>
-          <li role="option" class="sort-option" data-value="name_desc" aria-selected="false">Name Z-A</li>
-          <li role="option" class="sort-option" data-value="largest" aria-selected="false">Largest</li>
-          <li role="option" class="sort-option" data-value="smallest" aria-selected="false">Smallest</li>
-        </ul>
-      </div>
-    </div>
-
-    <div class="search-row" id="searchRow">
-      <div class="search-wrap">
-        <input
-          type="search"
-          id="searchInput"
-          placeholder="Search name, notes, tags&hellip;"
-          maxlength="160"
-          autocomplete="off"
-          enterkeyhint="search"
-          aria-label="Search vault"
-        />
-        <button type="button" class="search-clear" id="searchClear" hidden aria-label="Clear search">&times;</button>
+      <div class="toolbar">
+        <div class="kind-filter" id="kindFilter" role="tablist" aria-label="Jenis file">
+          <!-- Sliding active pill &mdash; follows finger during kind swipe -->
+          <span class="kind-pill" id="kindPill" aria-hidden="true"></span>
+          <button type="button" class="kind-chip active" data-kind="all" role="tab" aria-selected="true">Semua</button>
+          <button type="button" class="kind-chip" data-kind="photo" role="tab" aria-selected="false">Foto</button>
+          <button type="button" class="kind-chip" data-kind="video" role="tab" aria-selected="false">Video</button>
+          <button type="button" class="kind-chip" data-kind="document" role="tab" aria-selected="false">Docs</button>
+        </div>
+        <div class="sort-dropdown" id="sortDropdown">
+          <button
+            type="button"
+            class="sort-trigger"
+            id="sortTrigger"
+            aria-haspopup="listbox"
+            aria-expanded="false"
+            aria-controls="sortMenu"
+            aria-label="Urutkan file"
+          >
+            <span class="sort-trigger-label" id="sortLabel">Terbaru</span>
+            <span class="sort-caret" aria-hidden="true"></span>
+          </button>
+          <ul class="sort-menu" id="sortMenu" role="listbox" aria-label="Urutan file" tabindex="-1">
+            <li role="option" class="sort-option" data-value="newest" aria-selected="true">Terbaru</li>
+            <li role="option" class="sort-option" data-value="oldest" aria-selected="false">Terlama</li>
+            <li role="option" class="sort-option" data-value="name" aria-selected="false">Nama A-Z</li>
+            <li role="option" class="sort-option" data-value="name_desc" aria-selected="false">Nama Z-A</li>
+            <li role="option" class="sort-option" data-value="largest" aria-selected="false">Terbesar</li>
+            <li role="option" class="sort-option" data-value="smallest" aria-selected="false">Terkecil</li>
+          </ul>
+        </div>
       </div>
     </div>
     <div id="tagFilterBar" class="tag-filter-bar" hidden aria-label="Filter by tag"></div>
@@ -363,24 +316,6 @@
       </div>
     </main>
   </div>
-
-  <nav class="mobile-bottom-nav" aria-label="Navigasi Vault">
-    <button type="button" class="bottom-nav-item is-active" data-bottom-kind="all" aria-label="Semua berkas">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h7l2 2h9v11H3z"/></svg><span>Berkas</span>
-    </button>
-    <button type="button" class="bottom-nav-item smart-chip" data-smart="pinned" aria-pressed="false" aria-label="Favorit">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z"/></svg><span>Favorit</span>
-    </button>
-    <button type="button" class="bottom-upload-fab" id="mobileUploadFab" aria-label="Upload file">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-    </button>
-    <button type="button" class="bottom-nav-item" id="bottomServerBtn" aria-label="Server VPS">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="4" width="16" height="6" rx="2"/><rect x="4" y="14" width="16" height="6" rx="2"/><path d="M8 7h.01M8 17h.01"/></svg><span>Server</span>
-    </button>
-    <button type="button" class="bottom-nav-item" id="bottomMenuBtn" aria-label="Menu lainnya">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></svg><span>Menu</span>
-    </button>
-  </nav>
 
   <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-labelledby="lightboxName" aria-hidden="true">
     <div class="lightbox-bg" aria-hidden="true"></div>
@@ -738,6 +673,6 @@
   </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script src="/js/vault.js?v=125"></script>
+  <script src="/js/vault.js?v=135"></script>
 </body>
 </html>

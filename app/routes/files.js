@@ -30,6 +30,10 @@ function mountFilesRoutes(app, ctx) {
     MAX_FILE_SIZE,
     MAX_FILES_PER_REQUEST,
     MAX_CHUNK_SIZE,
+    quotaBytes,
+    directUploadMaxBytes,
+    getQuotaUsage,
+    STAGING_TTL_MS,
     NOTES_MAX_LEN,
     upload,
     uploadChunk,
@@ -177,6 +181,57 @@ function mountFilesRoutes(app, ctx) {
       err.statusCode = 507;
       throw err;
     }
+  }
+
+  let directReservation = null;
+  const parseDirectUpload = upload.array('files', MAX_FILES_PER_REQUEST);
+  const pendingQuota = quotaBytes && db.prepare(`
+    SELECT COALESCE(SUM(json_extract(meta_json, '$.size')), 0) AS bytes, COUNT(*) AS count
+    FROM upload_receipts
+    WHERE mode = 'chunked' AND status IN ('receiving', 'queued', 'processing')
+      AND updated_at > ? AND upload_id <> ?
+  `);
+
+  function requireQuota(bytes, count, excludingUpload = '') {
+    if (!quotaBytes) return;
+    const used = getQuotaUsage();
+    const pending = pendingQuota.get(Date.now() - STAGING_TTL_MS, excludingUpload);
+    if (used.bytes + pending.bytes + (directReservation?.bytes || 0) + bytes > quotaBytes ||
+        used.count + pending.count + (directReservation?.count || 0) + count > 2000) {
+      const err = new Error('Kuota drive penuh. Hapus permanen file di Sampah atau batalkan upload lain.');
+      err.statusCode = 413;
+      throw err;
+    }
+  }
+
+  function receiveDirectUpload(req, res, next) {
+    if (!quotaBytes) return parseDirectUpload(req, res, next);
+    const bytes = Number(req.get('Content-Length'));
+    if (!Number.isSafeInteger(bytes) || bytes < 1) {
+      return res.status(411).json({ error: 'Ukuran request upload tidak tersedia.' });
+    }
+    if (bytes > directUploadMaxBytes + 1024 * 1024) {
+      return res.status(413).json({ error: 'Gunakan upload potongan untuk file yang lebih besar.' });
+    }
+    if (directReservation) return res.status(429).json({ error: 'Tunggu upload langsung sebelumnya selesai.' });
+    requireDiskHeadroom(bytes * 2);
+    requireQuota(bytes, 0);
+    const reservation = directReservation = { bytes, count: 0, processing: false };
+    function release() {
+      if (directReservation === reservation) directReservation = null;
+    }
+    res.once('close', () => { if (!reservation.processing) release(); });
+    return parseDirectUpload(req, res, (err) => {
+      if (err || res.destroyed) {
+        for (const file of req.files || []) cleanupPath(file.path);
+        release();
+        if (err) next(err);
+        return;
+      }
+      reservation.processing = true;
+      req.releaseDirectReservation = release;
+      next();
+    });
   }
 
   function publicMeta(meta) {
@@ -337,6 +392,7 @@ function mountFilesRoutes(app, ctx) {
 
       // Parts + encrypted destination coexist. No full plaintext assembly copy.
       requireDiskHeadroom(size + Math.ceil(size / fileCrypto.DEFAULT_CHUNK) * 16 + 32);
+      requireQuota(size, 1, uploadId);
       updateReceipt(uploadId, 'processing');
       const ext = path.extname(originalName).toLowerCase() || '';
       const safeExt = /^\.[a-z0-9]{1,10}$/i.test(ext) ? ext : '';
@@ -656,11 +712,22 @@ function mountFilesRoutes(app, ctx) {
     '/api/files',
     requireAuth,
     csrfProtect,
-    upload.array('files', MAX_FILES_PER_REQUEST),
+    receiveDirectUpload,
     async (req, res) => {
       const files = req.files || [];
       if (!files.length) {
+        req.releaseDirectReservation?.();
         return res.status(400).json({ error: 'Tidak ada file yang diupload' });
+      }
+      if (quotaBytes) {
+        try {
+          requireQuota(0, files.length);
+          directReservation.count = files.length;
+        } catch (err) {
+          req.releaseDirectReservation?.();
+          for (const file of files) cleanupPath(file.path);
+          return res.status(err.statusCode || 500).json({ error: err.message });
+        }
       }
 
       const suppliedUploadId = String(
@@ -668,6 +735,7 @@ function mountFilesRoutes(app, ctx) {
       ).trim();
       const uploadId = suppliedUploadId || uuidv4();
       if (!isUuid(uploadId)) {
+        req.releaseDirectReservation?.();
         for (const file of files) {
           cleanupPath(path.join(STAGING_DIR, path.basename(file.filename || '')));
         }
@@ -826,6 +894,8 @@ function mountFilesRoutes(app, ctx) {
           error: status >= 500 ? 'Gagal memproses upload' : err.message,
           uploadId,
         });
+      } finally {
+        req.releaseDirectReservation?.();
       }
     }
   );
@@ -907,7 +977,13 @@ function mountFilesRoutes(app, ctx) {
           // Init receipt + first meta under lock once; later chunks write parts in parallel.
           const early = await withUploadLock(uploadId, async () => {
             currentMeta = readStagingMeta(uploadId);
+            const existing = getReceipt(uploadId);
+            const expiredReservation = existing?.status === 'receiving' && existing.updated_at <= Date.now() - STAGING_TTL_MS;
+            if (quotaBytes && (!existing || expiredReservation)) {
+              requireQuota(size, 1, uploadId);
+            }
             const receipt = ensureReceipt(uploadId, ownerHash, 'chunked', receiptMeta);
+            if (quotaBytes && expiredReservation) updateReceipt(uploadId, 'receiving');
             const cached = receiptResponse(receipt);
             if (cached) return { cached: cached.body };
             if (receipt.status === 'queued' || receipt.status === 'processing') {

@@ -1,6 +1,11 @@
 'use strict';
 
 (function () {
+  const drive = /^\/drive\/([a-z0-9_-]+)\/vault\/?$/.exec(location.pathname);
+  const drivePrefix = drive ? '/drive/' + drive[1] : '';
+  const loginUrl = drivePrefix + '/';
+  const apiUrl = (route) => '/api' + drivePrefix + route.slice(4);
+
   /** True for fields where selection/paste must still work. */
   function isEditableTarget(t) {
     if (!t) return false;
@@ -177,10 +182,10 @@
       init.headers['Content-Type'] = 'application/json';
       init.body = typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body);
     }
-    return fetch(location.origin + path, init).then(function (res) {
+    return fetch(apiUrl(path), init).then(function (res) {
       timed.cancel();
       if (res.status === 401) {
-        window.location.replace('/');
+        window.location.replace(loginUrl);
         return Promise.reject(makeRequestError('Unauthorized', 401));
       }
       // bulk zip returns binary (don't parse as JSON)
@@ -244,11 +249,11 @@
       .then(function () {
         try {
           sessionStorage.setItem(
-            'vraxtal_logout_reason',
+            'vraxtal_logout_reason' + drivePrefix,
             reason || 'Session expired - login again for security.'
           );
         } catch (e2) { /* ignore */ }
-        window.location.replace('/');
+        window.location.replace(loginUrl);
       });
   }
 
@@ -750,8 +755,8 @@
       const img = $('#lightboxImg');
       guardMediaElement(img);
       img.setAttribute('draggable', 'false');
-      const thumbUrl = '/api/files/' + item.id + '/thumb';
-      const previewUrl = '/api/files/' + item.id + '/preview';
+      const thumbUrl = apiUrl('/api/files/' + item.id + '/thumb');
+      const previewUrl = apiUrl('/api/files/' + item.id + '/preview');
       img.classList.remove('hidden');
       img.classList.add('is-blur');
       img.src = thumbUrl;
@@ -768,7 +773,7 @@
       };
       hi.onerror = function () {
         if (!state.current || state.current.id !== item.id) return;
-        img.src = '/api/files/' + item.id + '/view';
+        img.src = apiUrl('/api/files/' + item.id + '/view');
         img.classList.remove('is-blur');
         img.classList.add('is-sharp');
         setViewerLoading(false);
@@ -806,7 +811,7 @@
       // Poster = grid thumb (instant). metadata only until user hits play —
       // preload=auto was saturating CF tunnel + media rate limit when swiping.
       try {
-        vid.poster = '/api/files/' + item.id + '/thumb';
+        vid.poster = apiUrl('/api/files/' + item.id + '/thumb');
       } catch (e) { /* ignore */ }
       // metadata until play — avoids saturating tunnel when swiping;
       // once user hits play, bump preload=auto for deeper buffer (less stutter)
@@ -851,7 +856,7 @@
       vid.addEventListener('canplay', onReady);
       vid.addEventListener('error', onErr);
       vid.addEventListener('play', onPlayBoost);
-      vid.src = '/api/files/' + item.id + '/view';
+      vid.src = apiUrl('/api/files/' + item.id + '/view');
       try {
         vid.load();
       } catch (e) { /* ignore */ }
@@ -865,7 +870,7 @@
     } else if (isPdf(item)) {
       const pdf = $('#lightboxPdf');
       pdf.classList.remove('hidden');
-      pdf.src = '/api/files/' + item.id + '/view#toolbar=1';
+      pdf.src = apiUrl('/api/files/' + item.id + '/view#toolbar=1');
       setViewerLoading(false);
     } else {
       // other documents - offer download
@@ -911,10 +916,6 @@
     const storageFree = $('#serverStorageFree');
     const vaultUsed = $('#serverVaultUsed');
     const storageFill = $('#serverStorageFill');
-    const mainStorageFill = $('#mainStorageFill');
-    const mainStorageCaption = $('#mainStorageCaption');
-    const mainStoragePct = $('#mainStoragePct');
-    const mainVaultBytes = $('#mainVaultBytes');
 
     if (encryptionEl) {
       encryptionEl.textContent = !hasStatus
@@ -935,7 +936,6 @@
         ? 'Terakhir ' + Math.round(Number(status.backupAgeHours) || 0) + ' jam lalu'
         : 'Belum ada backup terdeteksi';
     }
-    const used = Number(disk.used) || 0;
     const total = Number(disk.total) || 0;
     const free = Number(disk.free) || 0;
     const usedPct = Math.max(0, Math.min(100, Number(disk.usedPct) || 0));
@@ -943,18 +943,6 @@
     if (storageFree) storageFree.textContent = total ? formatSize(free) + ' bebas dari ' + formatSize(total) : '-';
     if (vaultUsed) vaultUsed.textContent = vault.total != null ? 'Vault ' + formatSize(Number(vault.total) || 0) : '-';
     if (storageFill) storageFill.style.width = usedPct + '%';
-    if (mainStorageFill) mainStorageFill.style.width = usedPct + '%';
-    if (mainStoragePct) mainStoragePct.textContent = total ? usedPct + '%' : '0%';
-    if (mainStorageCaption) {
-      mainStorageCaption.textContent = total
-        ? formatSize(used) + ' dari ' + formatSize(total) + ' terpakai'
-        : 'Storage belum tersedia';
-    }
-    if (mainVaultBytes) {
-      mainVaultBytes.textContent = vault.total != null
-        ? 'Vault ' + formatSize(Number(vault.total) || 0)
-        : 'Vault -';
-    }
   }
 
   function renderStorageManager(data) {
@@ -1001,6 +989,8 @@
 
   function loadStorage(force) {
     if (auxRequests.storage && !force) return auxRequests.storage;
+    const workspaceUsed = $('#workspaceVaultUsed');
+    const workspaceFree = $('#workspaceDiskFree');
     const request = api('/api/storage', { timeout: 10000 })
       .then(function (data) {
         state.runtimeStorage = data && data.ok ? data : null;
@@ -1015,6 +1005,8 @@
           if (text) text.textContent = 'Storage unavailable';
           if (vaultEl) vaultEl.textContent = '-';
           if (pctEl) pctEl.textContent = '-';
+          if (workspaceUsed) workspaceUsed.textContent = '—';
+          if (workspaceFree) workspaceFree.textContent = 'Disk tidak tersedia';
           return;
         }
         renderStorageManager(data);
@@ -1042,6 +1034,8 @@
         const vaultUsed = Number(
           vaultMeta.total != null ? vaultMeta.total : data.vaultUsed || 0
         );
+        if (workspaceUsed) workspaceUsed.textContent = formatSize(vaultUsed);
+        if (workspaceFree) workspaceFree.textContent = formatSize(free) + (data.quotaBytes ? ' tersisa di drive' : ' kosong di VPS');
         const vaultSharePct =
           vaultMeta.sharePct != null
             ? Number(vaultMeta.sharePct)
@@ -1115,6 +1109,8 @@
         if (text) text.textContent = 'Storage unavailable';
         const vaultEl = $('#storageVault');
         if (vaultEl) vaultEl.textContent = '-';
+        if (workspaceUsed) workspaceUsed.textContent = '—';
+        if (workspaceFree) workspaceFree.textContent = 'Disk tidak tersedia';
       })
       .then(function (value) {
         if (auxRequests.storage === request) auxRequests.storage = null;
@@ -1371,33 +1367,20 @@
   function updateMeta() {
     const n = state.total != null ? state.total : state.items.length;
     const map = {
-      all: n === 1 ? '1 FILE' : n + ' FILES',
-      document: n === 1 ? '1 DOC' : n + ' DOCS',
-      photo: n === 1 ? '1 PHOTO' : n + ' PHOTOS',
-      video: n === 1 ? '1 VIDEO' : n + ' VIDEOS',
-      trash: n === 1 ? '1 IN TRASH' : n + ' IN TRASH',
+      all: 'file',
+      document: 'dokumen',
+      photo: 'foto',
+      video: 'video',
+      trash: 'file di sampah',
     };
-    let t = map[state.kind] || n + ' FILES';
-    if (state.query) t += ' . search: ' + state.query;
-    if (state.pinnedOnly) t += ' . pinned';
-    if (state.items.length < n) t += ' . showing ' + state.items.length;
+    let t = n + ' ' + (map[state.kind] || 'file');
+    if (state.query || state.tagFilter) t += ' · hasil filter';
+    if (state.pinnedOnly) t += ' · favorit';
+    if (state.items.length < n) t += ' · ' + state.items.length + ' dimuat';
     const el = $('#metaCount');
     if (el) el.textContent = t;
     const top = $('#metaCountTop');
     if (top) top.textContent = t;
-    const libraryCount = $('#libraryCount');
-    if (libraryCount) libraryCount.textContent = n + ' item';
-    const libraryTitle = $('#libraryTitle');
-    if (libraryTitle) {
-      const titles = {
-        all: state.pinnedOnly ? 'Berkas Favorit' : 'Semua Berkas',
-        photo: 'Foto Terenkripsi',
-        video: 'Video Terenkripsi',
-        document: 'Dokumen Terenkripsi',
-        trash: 'Sampah',
-      };
-      libraryTitle.textContent = titles[state.kind] || 'Semua Berkas';
-    }
   }
 
   const SIDEBAR_PREF_KEY = 'vraxtal_sidebar_desk_v3';
@@ -1544,31 +1527,31 @@
 
   function emptyHtml() {
     const titles = {
-      all: 'VAULT EMPTY',
-      document: 'NO DOCUMENTS',
-      photo: 'NO PHOTOS',
-      video: 'NO VIDEOS',
-      trash: 'TRASH EMPTY',
+      all: 'Koleksi masih kosong',
+      document: 'Belum ada dokumen',
+      photo: 'Belum ada foto',
+      video: 'Belum ada video',
+      trash: 'Sampah kosong',
     };
     const descs = {
-      all: 'Upload documents, photos, or videos to secure storage.',
-      document: 'PDF, Word, Excel, PPT, ZIP, and text files.',
-      photo: 'JPG, PNG, WebP, HEIC, and other image formats.',
-      video: 'MP4, MOV, WebM, MKV, and other video formats.',
-      trash: 'Deleted files appear here for 30 days before permanent purge.',
+      all: 'Unggah foto, video, atau dokumen untuk memulai.',
+      document: 'PDF, Word, Excel, PPT, ZIP, dan file teks didukung.',
+      photo: 'JPG, PNG, WebP, HEIC, dan format gambar lainnya didukung.',
+      video: 'MP4, MOV, WebM, MKV, dan format video lainnya didukung.',
+      trash: 'File yang dibuang tersedia di sini selama 30 hari.',
     };
     const uploadBtn =
       state.kind === 'trash'
         ? ''
-        : '<button type="button" class="btn-primary" data-action="upload">Upload</button>';
+        : '<button type="button" class="btn-primary" data-action="upload">Unggah file</button>';
     if (state.query || state.pinnedOnly || state.tagFilter) {
       return (
         '<div class="empty-state">' +
         '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2">' +
         '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>' +
-        '<h2>NO MATCHES</h2>' +
-        '<p>Try another search or clear active filters.</p>' +
-        '<button type="button" class="btn-primary" data-action="clear-filters">Clear filters</button>' +
+        '<h2>Tidak ada hasil</h2>' +
+        '<p>Coba kata kunci lain atau hapus filter aktif.</p>' +
+        '<button type="button" class="btn-secondary" data-action="clear-filters">Hapus filter</button>' +
         '</div>'
       );
     }
@@ -1771,9 +1754,8 @@
         const mk = itemMediaKind(item) || item.kind;
         const useThumb = mk === 'photo' || mk === 'video';
         const thumb = useThumb
-          ? '<img src="/api/files/' +
-            item.id +
-            '/thumb" alt="" loading="' +
+          ? '<img src="' + apiUrl('/api/files/' + item.id + '/thumb') +
+            '" alt="" loading="' +
             (index < eagerCount ? 'eager' : 'lazy') +
             '" decoding="async" draggable="false" width="280" height="280" data-fallback="icon">'
           : iconVideo();
@@ -2153,7 +2135,7 @@
   const STALL_MS = 45000; // long stall before abort — CF tunnel can pause briefly
   // Single-shot multipart is faster than many chunks for medium files (CF free ≤100MB body).
   const DIRECT_UPLOAD_MAX = 32 * 1024 * 1024;
-  const UPLOAD_RESUME_KEY = 'vraxtal_vault_upload_resume';
+  const UPLOAD_RESUME_KEY = 'vraxtal_vault_upload_resume' + drivePrefix;
   const ADAPT_KEY = 'vraxtal_vault_upload_adapt_v2';
 
   /** Live throughput / concurrency tuner (persisted lightly across files in session). */
@@ -2391,7 +2373,7 @@
         resolve(data);
       }
 
-      xhr.open('POST', location.origin + url);
+      xhr.open('POST', apiUrl(url));
       xhr.withCredentials = true;
       xhr.timeout = timeoutMs || XHR_TIMEOUT_MS;
       if (state.csrfToken) xhr.setRequestHeader('X-CSRF-Token', state.csrfToken);
@@ -2428,7 +2410,7 @@
           data = JSON.parse(xhr.responseText);
         } catch (e) { /* ignore */ }
         if (xhr.status === 401) {
-          window.location.replace('/');
+          window.location.replace(loginUrl);
           fail(makeRequestError('Unauthorized', 401));
           return;
         }
@@ -3719,12 +3701,12 @@
   }
 
   const SORT_LABELS = {
-    newest: 'Newest',
-    oldest: 'Oldest',
-    name: 'Name A-Z',
-    name_desc: 'Name Z-A',
-    largest: 'Largest',
-    smallest: 'Smallest',
+    newest: 'Terbaru',
+    oldest: 'Terlama',
+    name: 'Nama A-Z',
+    name_desc: 'Nama Z-A',
+    largest: 'Terbesar',
+    smallest: 'Terkecil',
   };
 
   function syncSortUi() {
@@ -3820,6 +3802,9 @@
 
   function syncKindUi(opts) {
     opts = opts || {};
+    const title = $('#workspaceTitle');
+    const titles = { photo: 'Foto Vault', video: 'Video Vault', document: 'Dokumen Vault', trash: 'Sampah' };
+    if (title) title.textContent = titles[state.kind] || (drive ? 'Drive ' + drive[1] : 'Koleksi Vault');
     $$('.kind-chip').forEach(function (t) {
       const on = t.getAttribute('data-kind') === state.kind;
       t.classList.toggle('active', on);
@@ -3828,10 +3813,6 @@
     clearKindChipApproach();
     const trashBtn = $('#trashSidebarBtn');
     if (trashBtn) trashBtn.classList.toggle('is-active-tool', state.kind === 'trash');
-    $$('.bottom-nav-item[data-bottom-kind]').forEach(function (item) {
-      const active = item.getAttribute('data-bottom-kind') === state.kind && !state.pinnedOnly;
-      item.classList.toggle('is-active', active);
-    });
     if (!opts.deferPanes) updateLibraryPeeks();
     resetLibraryTrack();
     // Pill after layout paint (chip widths may settle)
@@ -3868,7 +3849,7 @@
     }
     const mark = function (sel) {
       const el = $(sel);
-      if (el) el.textContent = 'LOADING…';
+      if (el) el.textContent = 'Memuat koleksi…';
     };
     mark('#metaCount');
     mark('#metaCountTop');
@@ -4017,25 +3998,15 @@
             lab.textContent = 'No encryption key';
           }
         }
-        const heroEncryption = $('#heroEncryptionStatus');
-        if (heroEncryption) {
-          heroEncryption.className = 'security-chip';
-          if (data.encryptionUnlocked) {
-            heroEncryption.classList.add('is-success');
-            heroEncryption.innerHTML = '<span class="chip-dot"></span>AES-256-GCM aktif';
-          } else if (data.encryptionAtRest) {
-            heroEncryption.classList.add('is-warning');
-            heroEncryption.innerHTML = '<span class="chip-dot"></span>Vault terkunci';
-          } else {
-            heroEncryption.innerHTML = '<span class="chip-dot"></span>Enkripsi tidak tersedia';
-          }
-        }
-        const heroBackup = $('#heroBackupStatus');
-        if (heroBackup) {
-          heroBackup.className = 'security-chip ' + (data.backupWarning ? 'is-warning' : 'is-success');
-          heroBackup.innerHTML = data.lastBackupAt
-            ? '<span class="chip-dot"></span>Backup ' + Math.round(Number(data.backupAgeHours) || 0) + 'j lalu'
-            : '<span class="chip-dot"></span>Backup belum terdeteksi';
+        const encryption = $('#workspaceEncryption');
+        const encryptionState = $('#workspaceEncryptionState');
+        const encryptionCard = $('#workspaceServerBtn');
+        if (encryptionCard) encryptionCard.dataset.encrypted = String(Boolean(data.encryptionAtRest));
+        if (encryption && encryptionState) {
+          encryption.textContent = data.encryptionAtRest ? 'AES-256-GCM' : 'Kunci belum siap';
+          encryptionState.textContent = data.encryptionUnlocked
+            ? 'Penyimpanan terenkripsi'
+            : data.encryptionAtRest ? 'Vault terkunci' : 'Buka status server';
         }
         // FITUR-03: backup age warning
         let backupEl = $('#backupAgeWarn');
@@ -4154,7 +4125,7 @@
     return api('/api/logout', { method: 'POST', timeout: 8000 })
       .catch(function () {})
       .then(function () {
-        window.location.replace('/');
+        window.location.replace(loginUrl);
       });
   }
 
@@ -5128,7 +5099,7 @@
         function triggerDownload(id) {
           // Same-origin /download keeps session cookie; browser saves original filename.
           const a = document.createElement('a');
-          a.href = '/api/files/' + id + '/download';
+          a.href = apiUrl('/api/files/' + id + '/download');
           a.rel = 'noopener';
           // download attr is a hint; Content-Disposition from server still wins for name
           a.setAttribute('download', '');
@@ -5202,43 +5173,6 @@
     if (logoutBtn) {
       logoutBtn.addEventListener('click', lockCurrentVaultSession);
     }
-    const lockVaultBtn = $('#lockVaultBtn');
-    if (lockVaultBtn) lockVaultBtn.addEventListener('click', lockCurrentVaultSession);
-    const serverCenterBtn = $('#serverCenterBtn');
-    if (serverCenterBtn) serverCenterBtn.addEventListener('click', openServerCenter);
-    const mobileUploadFab = $('#mobileUploadFab');
-    if (mobileUploadFab) mobileUploadFab.addEventListener('click', pickFiles);
-    const bottomServerBtn = $('#bottomServerBtn');
-    if (bottomServerBtn) bottomServerBtn.addEventListener('click', openServerCenter);
-    const bottomMenuBtn = $('#bottomMenuBtn');
-    if (bottomMenuBtn) bottomMenuBtn.addEventListener('click', toggleSidebar);
-    const bottomAllBtn = $('[data-bottom-kind="all"]');
-    if (bottomAllBtn) {
-      bottomAllBtn.addEventListener('click', function () {
-        state.pinnedOnly = false;
-        state.smartFilter = '';
-        state.query = '';
-        state.tagFilter = '';
-        syncSearchUi();
-        syncSmartUi();
-        renderTagFilter();
-        setKind('all', { force: true });
-      });
-    }
-    const bottomFavoriteBtn = $('.mobile-bottom-nav .smart-chip[data-smart="pinned"]');
-    if (bottomFavoriteBtn) {
-      bottomFavoriteBtn.addEventListener('click', function () {
-        if (!state.pinnedOnly) {
-          state.kind = 'all';
-          state.query = '';
-          state.tagFilter = '';
-          syncSearchUi();
-          renderTagFilter();
-        }
-        setSmartFilter('pinned');
-      });
-    }
-
     const viewerNoteCopy = $('#viewerNoteCopy');
     if (viewerNoteCopy) {
       viewerNoteCopy.addEventListener('click', function () {
@@ -5250,6 +5184,8 @@
     }
 
     const serverModal = $('#serverModal');
+    const workspaceServerBtn = $('#workspaceServerBtn');
+    if (workspaceServerBtn) workspaceServerBtn.addEventListener('click', openServerCenter);
     function closeServerCenter() { closeModal(serverModal); }
     ['#serverModalClose', '#serverModalCancel'].forEach(function (selector) {
       const el = $(selector);
@@ -5861,7 +5797,7 @@
         }
         if (action === 'download' && id) {
           e.preventDefault();
-          window.location.href = '/api/files/' + id + '/download';
+          window.location.href = apiUrl('/api/files/' + id + '/download');
           return;
         }
         if (action === 'restore' && id) {
@@ -5914,10 +5850,10 @@
     });
     if (dlBtn) dlBtn.addEventListener('click', function (e) {
       e.preventDefault();
-      if (state.current) window.location.href = '/api/files/' + state.current.id + '/download';
+      if (state.current) window.location.href = apiUrl('/api/files/' + state.current.id + '/download');
     });
     if (docDl) docDl.addEventListener('click', function () {
-      if (state.current) window.location.href = '/api/files/' + state.current.id + '/download';
+      if (state.current) window.location.href = apiUrl('/api/files/' + state.current.id + '/download');
     });
     if (delBtn) delBtn.addEventListener('click', function (e) {
       e.preventDefault();
@@ -6148,7 +6084,7 @@
     if (actionSave) actionSave.addEventListener('click', saveActionDetails);
     const actionDownload = $('#actionDownload');
     if (actionDownload) actionDownload.addEventListener('click', function () {
-      if (state.actionItem) window.location.href = '/api/files/' + state.actionItem.id + '/download';
+      if (state.actionItem) window.location.href = apiUrl('/api/files/' + state.actionItem.id + '/download');
     });
     const actionRename = $('#actionRename');
     if (actionRename) actionRename.addEventListener('click', function () {

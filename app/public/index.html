@@ -4,8 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="screen-orientation" content="portrait" />
-  <meta name="theme-color" content="#111318" media="(prefers-color-scheme: dark)" />
-  <meta name="theme-color" content="#111318" />
+  <meta name="theme-color" content="#0a0e1a" />
   <meta name="color-scheme" content="dark" />
   <meta name="robots" content="noindex, nofollow" />
   <meta name="description" content="VRAXTAL VAULT" />
@@ -17,18 +16,18 @@
   <meta name="format-detection" content="telephone=no" />
   <meta property="og:title" content="VRAXTAL VAULT" />
   <meta property="og:description" content="VRAXTAL VAULT" />
-  <meta property="og:image" content="/branding/og-image.png?v=75" />
+  <meta property="og:image" content="/branding/og-image.png?v=135" />
   <meta name="twitter:card" content="summary" />
-  <meta name="twitter:image" content="/branding/og-image.png?v=75" />
+  <meta name="twitter:image" content="/branding/og-image.png?v=135" />
   <title>VRAXTAL VAULT</title>
-  <link rel="icon" type="image/png" sizes="32x32" href="/branding/favicon-32.png?v=75" />
-  <link rel="icon" type="image/png" sizes="16x16" href="/branding/favicon-16.png?v=75" />
-  <link rel="apple-touch-icon" sizes="180x180" href="/branding/apple-touch-icon.png?v=75" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/branding/favicon-32.png?v=135" />
+  <link rel="icon" type="image/png" sizes="16x16" href="/branding/favicon-16.png?v=135" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/branding/apple-touch-icon.png?v=135" />
   <link rel="manifest" href="/manifest.json" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link rel="stylesheet" href="/css/login.css?v=125" />
-  <link rel="stylesheet" href="/css/material-login.css?v=125" />
+  <link rel="stylesheet" href="/css/login.css?v=135" />
+  <link rel="stylesheet" href="/css/material-login.css?v=135" />
 </head>
 <body>
   <!-- Phone landscape lock gate -->
@@ -54,31 +53,19 @@
     </div>
   </div>
 
-  <div class="stage">
-    <div class="grain" aria-hidden="true"></div>
-    <div class="scanlines" aria-hidden="true"></div>
-
-    <div class="clearance">
-      <span class="dot"></span>ENCRYPTED PRIVATE CLOUD
-    </div>
-
-    <div class="card">
-      <div class="corner tl" aria-hidden="true"></div>
-      <div class="corner tr" aria-hidden="true"></div>
-      <div class="corner bl" aria-hidden="true"></div>
-      <div class="corner br" aria-hidden="true"></div>
-
-      <!-- Logo VRAXTAL seal &mdash; pure circle, no frame -->
-      <div class="seal" id="login-logo" aria-hidden="true">
+  <main class="stage">
+    <div class="login-console">
+      <section class="login-identity" aria-labelledby="loginTitle">
+        <div class="seal" aria-hidden="true">
         <picture>
           <source
             type="image/webp"
-            srcset="/branding/logo-64.webp?v=73 64w, /branding/logo-128.webp?v=73 128w, /branding/logo-256.webp?v=73 256w"
+            srcset="/branding/logo-64.webp?v=135 64w, /branding/logo-128.webp?v=135 128w, /branding/logo-256.webp?v=135 256w"
             sizes="88px"
           />
           <img
-            src="/branding/logo-128.png?v=73"
-            srcset="/branding/logo-64.png?v=73 64w, /branding/logo-128.png?v=73 128w, /branding/logo-256.png?v=73 256w"
+            src="/branding/logo-128.png?v=135"
+            srcset="/branding/logo-64.png?v=135 64w, /branding/logo-128.png?v=135 128w, /branding/logo-256.png?v=135 256w"
             sizes="88px"
             width="88"
             height="88"
@@ -88,17 +75,21 @@
             fetchpriority="high"
           />
         </picture>
-      </div>
+        </div>
+        <h1 class="vault-title" id="loginTitle">VRAXTAL <span>VAULT</span></h1>
+        <p class="subtitle">Penyimpanan pribadi terenkripsi.</p>
+        <p class="login-encryption">AES-256-GCM</p>
+      </section>
 
-      <h1 class="vault-title">VRAXTAL VAULT</h1>
-      <div class="subtitle">Buka vault pribadi terenkripsi</div>
-      <div class="login-security-badges" aria-label="Perlindungan vault">
-        <span><i aria-hidden="true"></i>AES-256-GCM</span>
-        <span><i aria-hidden="true"></i>TOTP siap</span>
-      </div>
-
-      <form class="login-form" id="login-form" autocomplete="on">
-        <label for="login-pass">Password master</label>
+      <section class="card" aria-labelledby="signInTitle">
+        <h2 id="signInTitle">Masuk ke Vault</h2>
+        <form class="login-form" id="login-form" method="post" action="/api/login" autocomplete="on">
+        <label for="login-user">Nama pengguna</label>
+        <div class="input-wrap login-account-field">
+          <input id="login-user" name="username" autocomplete="username" autocapitalize="off"
+            spellcheck="false" maxlength="32" required />
+        </div>
+        <label for="login-pass">Password</label>
         <div class="input-wrap">
           <input
             type="password"
@@ -113,13 +104,36 @@
             maxlength="200"
           />
         </div>
-        <button type="submit" class="btn-auth" id="login-btn">Buka Vault</button>
-        <div class="status" id="login-error" role="alert" aria-live="polite"></div>
-      </form>
-
-      <div class="footer-id" id="sessionId">Sesi aman sedang disiapkan&hellip;</div>
+          <button type="submit" class="btn-auth" id="login-btn">Buka Vault</button>
+          <div class="status" id="login-error" role="alert" aria-live="polite"></div>
+        </form>
+        <button type="button" class="code-link" id="show-register" hidden>Buat akun</button>
+        <a class="code-link" id="switch-account" href="/?switch=1" hidden>Ganti akun</a>
+        <form class="login-form" id="register-form" method="post" action="/api/register" hidden>
+          <p class="register-hint" id="register-policy">Satu akun per jaringan.</p>
+          <label for="register-user">Nama pengguna</label>
+          <div class="input-wrap login-account-field">
+            <input id="register-user" name="username" autocomplete="username" autocapitalize="off"
+              spellcheck="false" required pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]{2,31}" maxlength="32" />
+          </div>
+          <label for="register-pass">Password baru</label>
+          <div class="input-wrap login-account-field">
+            <input id="register-pass" name="password" type="password" required minlength="12"
+              maxlength="72" autocomplete="new-password" aria-describedby="register-password-hint" />
+          </div>
+          <p class="register-hint" id="register-password-hint">Minimal 12 karakter. Simpan password ini untuk membuka drive.</p>
+          <label for="register-confirm">Ulangi password</label>
+          <div class="input-wrap">
+            <input id="register-confirm" type="password" required minlength="12" maxlength="72" autocomplete="new-password" />
+          </div>
+          <div id="register-challenge"></div>
+          <button type="submit" class="btn-auth" id="register-submit">Buat akun</button>
+          <button type="button" class="code-link" id="show-login">Kembali ke halaman masuk</button>
+          <div class="status" id="register-status" role="status" aria-live="polite"></div>
+        </form>
+      </section>
     </div>
-  </div>
+  </main>
 
   <!-- Legacy TOTP / recovery only (passkey removed) -->
   <div class="code-modal" id="totpModal" hidden aria-hidden="true">
@@ -130,11 +144,6 @@
       aria-modal="true"
       aria-labelledby="totpModalTitle"
     >
-      <div class="code-panel-corner tl" aria-hidden="true"></div>
-      <div class="code-panel-corner tr" aria-hidden="true"></div>
-      <div class="code-panel-corner bl" aria-hidden="true"></div>
-      <div class="code-panel-corner br" aria-hidden="true"></div>
-
       <div class="code-panel-head">
         <h2 id="totpModalTitle" class="code-panel-title">Verifikasi keamanan</h2>
         <p class="code-panel-sub" id="loginTotpLabel">Masukkan kode TOTP 6 digit</p>
@@ -197,6 +206,6 @@
     </div>
   </div>
 
-  <script src="/js/login.js?v=125"></script>
+  <script src="/js/login.js?v=135"></script>
 </body>
 </html>

@@ -7,6 +7,8 @@
 | `data/brankas.db` (+ WAL) | File index / metadata |
 | `data/files/` | User documents, photos, videos |
 | `data/secrets.json` | Password hash + **session secret** |
+| `data/accounts/registry.db` | Drive routing and persistent signup limits |
+| `data/accounts/<id>/` | Per-account wrapped key, SQLite metadata and encrypted files |
 
 `thumbs/` and `staging/` can be regenerated.
 
@@ -41,5 +43,15 @@ Vault file blobs are already encrypted-at-rest; still protect `secrets.json` (ag
 2. Restore `brankas.db` and `files/` into `/opt/brankas/data/`
 3. Restore `secrets.json` with mode `600`, owner `brankas:brankas`
 4. Start: `sudo systemctl start brankas`
+
+For a backup with registered drives, verify `SHA256SUMS`, then restore `accounts/registry.db` and the matching per-account directories from the same generation into `data/accounts/`. Extract each `files.tar.gz` inside its corresponding account directory. Give `brankas` ownership, with mode `700` on directories and `600` on database and credentials files, before starting the service.
+
+## Registration
+
+Set `VAULT_OWNER_USERNAME` to the existing vault's sign-in name. This name defaults to `owner` and must be distinct from registered names. The existing drive, password, and MFA configuration stay in `data/`.
+
+Set `VAULT_REGISTRATION=1` on the service to open registration. The production origin defaults to `https://vault.vraxtal.site` and registration uses the visitor address supplied by Cloudflare Tunnel. Keep Cloudflare Pseudo IPv4 header overwrite disabled. Set `VAULT_REGISTRATION_ORIGIN` for a different hostname. Existing accounts can still sign in when registration is disabled.
+
+For bot verification, set both `VAULT_TURNSTILE_SITE_KEY` and `VAULT_TURNSTILE_SECRET` for the registration hostname. Keep the secret in a restricted systemd environment file. Registration disables itself if only one key is present.
 
 Without matching `secrets.json`, sessions break and password hash is lost (you must re-run setup-secrets — **files remain** but login hash is new).

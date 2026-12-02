@@ -197,6 +197,16 @@
 
 const loginForm = document.getElementById('login-form');
 const loginPass = document.getElementById('login-pass');
+const loginUser = document.getElementById('login-user');
+const usernamePattern = /^[a-z0-9][a-z0-9_-]{2,31}$/;
+const currentDrive = /^\/drive\/([a-z0-9_-]+)\/?$/.exec(location.pathname);
+const currentDrivePrefix = currentDrive ? '/drive/' + currentDrive[1] : '';
+let pendingUsername = '';
+if (currentDrive && loginUser) {
+  loginUser.value = currentDrive[1];
+  loginUser.readOnly = true;
+  document.getElementById('switch-account').hidden = false;
+}
 const loginTotp = document.getElementById('login-totp');
 const loginRecovery = document.getElementById('login-recovery');
 const loginRecoveryWrap = document.getElementById('loginRecoveryWrap');
@@ -214,7 +224,6 @@ const totpCodePanel = document.getElementById('totpCodePanel');
 const passkeyHint = document.getElementById('passkeyHint');
 const loginError = document.getElementById('login-error');
 const loginBtn = document.getElementById('login-btn');
-const sessionIdEl = document.getElementById('sessionId');
 
 /** Password held only until MFA completes (not written to storage). */
 let pendingPassword = '';
@@ -449,22 +458,11 @@ function fetchWithTimeout(url, options, timeoutMs) {
   );
 }
 
-function randHex(len) {
-  let s = '';
-  const chars = '0123456789ABCDEF';
-  for (let i = 0; i < len; i++) s += chars[Math.floor(Math.random() * 16)];
-  return s;
-}
-
-if (sessionIdEl) {
-  sessionIdEl.textContent = 'Sesi aman :: ' + randHex(6);
-}
-
 // Show reason after idle auto-logout
 try {
-  const reason = sessionStorage.getItem('vraxtal_logout_reason');
+  const reason = sessionStorage.getItem('vraxtal_logout_reason' + currentDrivePrefix);
   if (reason) {
-    sessionStorage.removeItem('vraxtal_logout_reason');
+    sessionStorage.removeItem('vraxtal_logout_reason' + currentDrivePrefix);
     // deferred until DOM helpers exist - set after setStatus defined below
     window.__vraxtalLogoutReason = reason;
   }
@@ -619,21 +617,6 @@ function closeTotpModal() {
   pendingPasskeyOptions = null;
 }
 
-async function verifySession() {
-  try {
-    const res = await fetchWithTimeout(location.origin + '/api/auth/verify', {
-      credentials: 'same-origin',
-    }, 8000);
-    if (!res.ok) return false;
-    const data = await res.json().catch(function () {
-      return {};
-    });
-    return !!data.ok;
-  } catch (_) {
-    return false;
-  }
-}
-
 function sleep(ms) {
   return new Promise(function (r) {
     setTimeout(r, ms);
@@ -641,13 +624,13 @@ function sleep(ms) {
 }
 
 async function doLogin(password, totp, recoveryCode, passkeyResponse) {
-  const body = { password: password };
+  const body = { username: pendingUsername, password: password };
   if (totp) body.totp = totp;
   if (recoveryCode) body.recoveryCode = recoveryCode;
   if (passkeyResponse) body.passkeyResponse = passkeyResponse;
 
   const res = await fetchWithTimeout(
-    location.origin + '/api/login',
+    '/api/login',
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -790,7 +773,7 @@ async function onAccessGranted(data) {
     }
   } catch (_) {}
   // Full URL + cache-buster — avoids SW serving stale /vault shell
-  window.location.href = location.origin + '/vault?t=' + Date.now();
+  window.location.href = data.vaultUrl + '?t=' + Date.now();
 }
 
 // PWA shell + install prompt (Android Chrome) / iOS tip
@@ -893,6 +876,13 @@ async function onAccessGranted(data) {
 if (loginForm) {
   loginForm.addEventListener('submit', async function (e) {
     e.preventDefault();
+    const username = loginUser.value.trim().toLowerCase();
+    if (!usernamePattern.test(username)) {
+      setStatus('Isi nama pengguna yang valid.', 'error');
+      loginUser.focus();
+      return;
+    }
+    pendingUsername = username;
     const pass = (loginPass && loginPass.value) || '';
     setStatus('Memverifikasi password...', null);
     setLoading(true, 'AUTHENTICATING...');
@@ -927,7 +917,7 @@ if (loginForm) {
       }
 
       if (!res.ok || !data.ok) {
-        setStatus('WRONG CREDENTIALS', 'error');
+        setStatus('Nama pengguna atau password salah.', 'error');
         if (loginPass) {
           loginPass.value = '';
           loginPass.focus();
@@ -1072,7 +1062,109 @@ if (loginTotp) {
   });
 }
 
-// Auto-redirect if already logged in
-verifySession().then(function (ok) {
-  if (ok) window.location.replace('/vault');
-});
+async function setupRegistration() {
+  if (currentDrive) return;
+  const showRegister = document.getElementById('show-register');
+  const form = document.getElementById('register-form');
+  const username = document.getElementById('register-user');
+  const password = document.getElementById('register-pass');
+  const confirm = document.getElementById('register-confirm');
+  const challenge = document.getElementById('register-challenge');
+  const submit = document.getElementById('register-submit');
+  const message = document.getElementById('register-status');
+  const title = document.getElementById('signInTitle');
+  const policy = await fetchWithTimeout('/api/registration', {}, 8000).then((res) => res.json());
+  if (!policy.enabled) return;
+  showRegister.hidden = false;
+  document.getElementById('register-policy').textContent = 'Satu akun per jaringan. Kuota drive ' +
+    Math.round(policy.quotaBytes / (1024 * 1024)) + ' MB.';
+
+  let widget;
+  let token = '';
+  function setMessage(value, kind = '') {
+    message.textContent = value;
+    message.className = 'status' + (kind ? ' ' + kind : '');
+  }
+  function showLogin() {
+    form.reset();
+    form.hidden = true;
+    loginForm.hidden = false;
+    showRegister.hidden = false;
+    title.textContent = 'Masuk ke Vault';
+    if (widget !== undefined) window.turnstile.reset(widget);
+    token = '';
+  }
+  document.getElementById('show-login').addEventListener('click', () => {
+    if (submit.disabled) return;
+    showLogin();
+    showRegister.focus();
+  });
+  showRegister.addEventListener('click', async () => {
+    if (loginBtn.disabled) return;
+    loginPass.value = '';
+    loginForm.hidden = true;
+    showRegister.hidden = true;
+    form.hidden = false;
+    title.textContent = 'Buat akun Vault';
+    setMessage('');
+    submit.disabled = true;
+    username.focus();
+    try {
+      const ready = await fetchWithTimeout('/api/registration?start=1', {}, 8000).then((res) => res.json());
+      if (!ready.enabled) throw new Error('Pendaftaran belum tersedia.');
+      if (policy.siteKey && widget === undefined) {
+        if (!window.turnstile) await new Promise((resolve, reject) => {
+          const script = document.createElement('script');
+          script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+          const timer = setTimeout(() => {
+            script.remove();
+            reject(new Error('Verifikasi keamanan gagal dimuat.'));
+          }, 10000);
+          script.onload = () => { clearTimeout(timer); resolve(); };
+          script.onerror = () => { clearTimeout(timer); script.remove(); reject(new Error('Verifikasi keamanan gagal dimuat.')); };
+          document.head.appendChild(script);
+        });
+        await new Promise((resolve) => window.turnstile.ready(resolve));
+        widget = window.turnstile.render(challenge, {
+          sitekey: policy.siteKey, action: 'vault_register', size: 'flexible',
+          callback: (value) => { token = value; },
+          'expired-callback': () => { token = ''; },
+          'error-callback': () => { token = ''; setMessage('Verifikasi keamanan gagal. Coba lagi.', 'error'); },
+        });
+      }
+    } catch (err) {
+      setMessage(err.message || 'Formulir belum bisa dimuat.', 'error');
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    if (password.value !== confirm.value) return setMessage('Konfirmasi password tidak cocok.', 'error');
+    if (new TextEncoder().encode(password.value).length > 72) return setMessage('Password maksimal 72 byte.', 'error');
+    if (policy.siteKey && !token) return setMessage('Selesaikan verifikasi keamanan dulu.', 'error');
+    submit.disabled = true;
+    setMessage('Membuat akun dan drive…');
+    try {
+      const response = await fetchWithTimeout('/api/register', {
+        method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: username.value, password: password.value, turnstileToken: token }),
+      }, 20000);
+      const data = await response.json();
+      if (!response.ok) return setMessage(data.error || 'Akun belum berhasil dibuat.', 'error');
+      showLogin();
+      loginUser.value = data.username;
+      setStatus('Akun dan drive siap. Masuk dengan password baru.', 'granted');
+      loginPass.focus();
+    } catch (_) {
+      setMessage('Koneksi terputus. Coba masuk dulu sebelum mengulang pendaftaran.', 'error');
+    } finally {
+      submit.disabled = false;
+      if (!form.hidden && widget !== undefined) window.turnstile.reset(widget);
+      token = '';
+    }
+  });
+}
+
+setupRegistration().catch(() => {});

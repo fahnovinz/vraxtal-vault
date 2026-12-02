@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '125';
+const APP_VERSION = '135';
 const CACHE = 'vraxtal-vault-v' + APP_VERSION;
 
 // Static shell assets - NEVER precache /vault or index.html (session/CSRF)
@@ -20,8 +20,11 @@ const PRECACHE = [
   '/branding/app-icon-192-maskable.png?v=' + APP_VERSION,
   '/branding/app-icon-512-maskable.png?v=' + APP_VERSION,
   '/branding/apple-touch-icon.png?v=' + APP_VERSION,
+  '/branding/favicon-16.png?v=' + APP_VERSION,
+  '/branding/favicon-32.png?v=' + APP_VERSION,
+  '/branding/logo-64.webp?v=' + APP_VERSION,
   '/branding/logo-128.webp?v=' + APP_VERSION,
-  '/branding/logo-256.png?v=' + APP_VERSION,
+  '/branding/logo-256.webp?v=' + APP_VERSION,
 ];
 
 function isNavigation(req) {
@@ -86,13 +89,14 @@ self.addEventListener('fetch', function (event) {
   if (url.origin !== self.location.origin) return;
 
   // Never intercept API - cookies/errors must stay browser-native
-  if (url.pathname.startsWith('/api/')) return;
+  if (url.pathname.toLowerCase().startsWith('/api/')) return;
 
   // Navigation / HTML: network-only (auth + session)
   if (
     isNavigation(req) ||
     url.pathname === '/' ||
     url.pathname === '/vault' ||
+    url.pathname.startsWith('/drive/') ||
     url.pathname.endsWith('.html')
   ) {
     event.respondWith(

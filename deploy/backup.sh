@@ -41,6 +41,10 @@ done
 # Encrypted files are effectively incompressible. Require room for a full
 # second copy plus 512 MiB so a backup can never fill the live filesystem.
 SOURCE_BYTES="$(du -sb "$DATA_DIR/files" | awk '{print $1}')"
+if [[ -f "$DATA_DIR/accounts/registry.db" ]]; then
+  ACCOUNT_BYTES="$(du -sb "$DATA_DIR/accounts" | awk '{print $1}')"
+  SOURCE_BYTES=$((SOURCE_BYTES + ACCOUNT_BYTES))
+fi
 AVAILABLE_BYTES="$(df -B1 --output=avail "$BACKUP_ROOT" | awk 'NR==2 {print $1}')"
 RESERVE_BYTES=$((512 * 1024 * 1024))
 if ! [[ "$SOURCE_BYTES" =~ ^[0-9]+$ && "$AVAILABLE_BYTES" =~ ^[0-9]+$ ]] ||
@@ -105,11 +109,44 @@ if [[ "${INCLUDE_THUMBS:-0}" == "1" ]] && [[ -d "$DATA_DIR/thumbs" ]]; then
   fi
 fi
 
+backup_accounts() {
+  local source="$DATA_DIR/accounts" dest="$DEST/accounts" ids id dir
+  [[ -f "$source/registry.db" ]] || return 0
+  mkdir -p "$dest" || return 1
+  sqlite3 "$source/registry.db" '.timeout 10000' ".backup '$dest/registry.db'" || return 1
+  [[ "$(sqlite3 "$dest/registry.db" 'PRAGMA integrity_check;')" == ok ]] || return 1
+  ids="$(sqlite3 "$dest/registry.db" 'SELECT id FROM accounts ORDER BY id;')" || return 1
+  while IFS= read -r id; do
+    [[ -n "$id" ]] || continue
+    [[ "$id" =~ ^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$ ]] || return 1
+    dir="$source/$id"
+    mkdir "$dest/$id" || return 1
+    cp "$dir/secrets.json" "$dest/$id/secrets.json" || return 1
+    # An account never opened has credentials but its drive DB is not initialized yet.
+    if [[ -f "$dir/brankas.db" ]]; then
+      sqlite3 "$dir/brankas.db" '.timeout 10000' ".backup '$dest/$id/brankas.db'" || return 1
+      [[ "$(sqlite3 "$dest/$id/brankas.db" 'PRAGMA integrity_check;')" == ok ]] || return 1
+    fi
+    if [[ -d "$dir/files" ]]; then
+      tar -C "$dir" -I 'gzip -1' -cf "$dest/$id/files.tar.gz" files || return 1
+      tar -tzf "$dest/$id/files.tar.gz" >/dev/null || return 1
+    fi
+  done <<< "$ids"
+}
+
+if ! backup_accounts; then
+  echo '  ERROR: account drive backup failed' >&2
+  FAIL=1
+fi
+
 # OPS-02: checksums + tar extract smoke test
 if [[ -s "$DEST/brankas.db" && -s "$DEST/secrets.json" && -s "$DEST/files.tar.gz" ]]; then
   if (
     cd "$DEST"
     sha256sum brankas.db secrets.json files.tar.gz > SHA256SUMS
+    if [[ -d accounts ]]; then
+      find accounts -type f -print0 | sort -z | xargs -0 -r sha256sum >> SHA256SUMS
+    fi
     sha256sum -c SHA256SUMS >/dev/null
   ); then
     echo "  SHA256SUMS written and verified"

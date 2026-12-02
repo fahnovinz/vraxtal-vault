@@ -51,6 +51,7 @@ function mountSprint23(app, ctx) {
     NOTES_MAX_LEN,
     invalidateStorageCaches,
     ROOT,
+    prefix = '',
     fileCrypto,
     STAGING_DIR,
     vaultFilePath,
@@ -1210,7 +1211,7 @@ function mountSprint23(app, ctx) {
     `).run(shareId, fileId, token, encKey.toString('hex'), passwordHash, expiresAt, maxDl, Date.now());
 
     audit(getClientIp(req), 'create_share_link', `file: ${fileId}, token: ${token}`);
-    res.json({ ok: true, token, shareUrl: `/share/${token}`, expiresAt });
+    res.json({ ok: true, token, shareUrl: `${prefix}/share/${token}`, expiresAt });
   }));
 
   app.get('/api/share/:token/info', ah(async (req, res) => {
