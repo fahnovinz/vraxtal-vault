@@ -23,16 +23,10 @@
   var lockPromise = null;
 
   function isPhoneLike() {
-    try {
-      if (window.matchMedia('(pointer: fine) and (min-width: 901px)').matches) return false;
-      return (
-        window.matchMedia('(max-width: 900px)').matches ||
-        window.matchMedia('(pointer: coarse)').matches ||
-        Math.min(window.innerWidth, window.innerHeight) <= 520
-      );
-    } catch (e) {
-      return Math.min(window.innerWidth, window.innerHeight) <= 520;
-    }
+    // A resized desktop tab keeps its input capabilities.
+    return typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: coarse)').matches &&
+      !window.matchMedia('(any-pointer: fine)').matches;
   }
 
   function isLandscape() {
@@ -390,12 +384,12 @@ function setMfaMode(mode) {
   if (loginRecoveryWrap) loginRecoveryWrap.hidden = !useRecoveryMode;
   if (totpSubmit) totpSubmit.hidden = false;
   if (loginTotpLabel) {
-    loginTotpLabel.textContent = useRecoveryMode ? 'Masukkan recovery code' : 'Masukkan kode TOTP 6 digit';
+    loginTotpLabel.textContent = useRecoveryMode ? 'Masukkan kode pemulihan' : 'Masukkan kode TOTP 6 digit';
   }
   if (passkeyHint) {
     if (useRecoveryMode) {
       passkeyHint.hidden = false;
-      passkeyHint.textContent = 'Masukkan recovery code yang disimpan offline.';
+      passkeyHint.textContent = 'Masukkan kode pemulihan yang kamu simpan.';
     } else {
       passkeyHint.hidden = true;
     }
@@ -403,7 +397,7 @@ function setMfaMode(mode) {
   if (useRecoveryToggle) {
     useRecoveryToggle.textContent = useRecoveryMode
       ? 'Kembali ke kode 6 digit'
-      : 'Pakai recovery code';
+      : 'Gunakan kode pemulihan';
   }
   syncCodeActionsLayout();
 }
@@ -717,7 +711,7 @@ async function runPasskeyLogin() {
     if (!res.ok || !data.ok) {
       closeTotpModal();
       setStatus('WRONG CREDENTIALS', 'error');
-      setLoading(false, 'Buka Vault');
+      setLoading(false, 'Masuk');
       return;
     }
     if (totpModal) {
@@ -824,12 +818,12 @@ async function onAccessGranted(data) {
     if (isStandalone() || wasDismissed()) return;
 
     if (mode === 'ios') {
-      if (title) title.textContent = 'Add to Home Screen';
-      if (hint) hint.textContent = 'Safari → Share → Add to Home Screen';
+      if (title) title.textContent = 'Pasang VRAXTAL Vault';
+      if (hint) hint.textContent = 'Safari → Bagikan → Tambah ke Layar Utama';
       btn.hidden = true;
     } else {
-      if (title) title.textContent = 'Install VAULT';
-      if (hint) hint.textContent = 'Pasang di HP biar buka seperti aplikasi';
+      if (title) title.textContent = 'Pasang VRAXTAL Vault';
+      if (hint) hint.textContent = 'Buka Vault seperti aplikasi.';
       btn.hidden = false;
     }
     bar.hidden = false;
@@ -903,7 +897,7 @@ if (loginForm) {
 
       if (res.status === 429) {
         setStatus(data.error || 'LOCKOUT - TRY AGAIN LATER', 'error');
-        setLoading(false, 'Buka Vault');
+        setLoading(false, 'Masuk');
         return;
       }
 
@@ -911,7 +905,7 @@ if (loginForm) {
       if (data.needTotp && !data.ok) {
         pendingPassword = pass;
         setStatus('SECOND FACTOR REQUIRED', null);
-        setLoading(false, 'Buka Vault');
+        setLoading(false, 'Masuk');
         openTotpModal({
           needTotp: true,
           error: data.error === 'Kode 2FA salah' ? 'INVALID' : '',
@@ -926,7 +920,7 @@ if (loginForm) {
           loginPass.focus();
         }
         closeTotpModal();
-        setLoading(false, 'Buka Vault');
+        setLoading(false, 'Masuk');
         return;
       }
 
@@ -934,7 +928,7 @@ if (loginForm) {
     } catch (err) {
       clearTimeout(phaseTimer);
       setStatus('CHANNEL ERROR - RETRY', 'error');
-      setLoading(false, 'Buka Vault');
+      setLoading(false, 'Masuk');
     }
   });
 }
@@ -1012,7 +1006,7 @@ if (totpForm) {
       if (!res.ok || !data.ok) {
         closeTotpModal();
         setStatus('WRONG CREDENTIALS', 'error');
-        setLoading(false, 'Buka Vault');
+        setLoading(false, 'Masuk');
         if (loginPass) {
           loginPass.value = '';
           loginPass.focus();
@@ -1039,7 +1033,7 @@ if (totpCancel) {
   totpCancel.addEventListener('click', function () {
     closeTotpModal();
     setStatus('', null);
-    setLoading(false, 'Buka Vault');
+    setLoading(false, 'Masuk');
     if (loginPass) loginPass.focus();
   });
 }
@@ -1091,7 +1085,7 @@ document.querySelectorAll('[data-pass-toggle]').forEach(function (btn) {
     const show = input.type === 'password';
     input.type = show ? 'text' : 'password';
     btn.setAttribute('aria-pressed', show ? 'true' : 'false');
-    btn.setAttribute('aria-label', show ? 'Sembunyikan password' : 'Tampilkan password');
+    btn.setAttribute('aria-label', show ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi');
     try {
       input.focus({ preventScroll: true });
     } catch (_) {

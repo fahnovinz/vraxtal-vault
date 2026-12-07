@@ -92,9 +92,35 @@ else
   FAIL=1
 fi
 
-# User files (exclude thumbs/staging — regenerable). Vault files are already
-# encrypted and effectively incompressible, so gzip level 1 avoids wasted CPU.
-if tar -C "$DATA_DIR" -I 'gzip -1' -cf "$DEST/files.tar.gz" files; then
+# Archive exactly the immutable payloads selected by the SQLite snapshot.
+# A concurrent purge can make one disappear. Fail that generation instead of
+# claiming an incomplete restore point is good.
+backup_files() {
+  local source="$1" dest="$2" targets filename invalid
+  local query="SELECT filename FROM files"
+  if [[ "$(sqlite3 "$dest/brankas.db" "SELECT count(*) FROM sqlite_master WHERE name='file_versions' AND type='table'")" == 1 ]]; then
+    query+=" UNION SELECT stored_filename FROM file_versions"
+  fi
+  invalid="$(sqlite3 -batch -noheader "$dest/brankas.db" \
+    "SELECT count(*) FROM ($query) WHERE filename IS NULL OR filename = '' OR filename GLOB '*[^A-Za-z0-9_.-]*';")" || return 1
+  [[ "$invalid" == 0 ]] || return 1
+  targets="$(sqlite3 -batch -noheader "$dest/brankas.db" "$query;")" || return 1
+  {
+    printf 'files\0'
+    if [[ -n "$targets" ]]; then
+      while IFS= read -r filename; do
+        if ! [[ "$filename" =~ ^[A-Za-z0-9_-][A-Za-z0-9_.-]*$ && "$filename" != *..* &&
+          -f "$source/files/$filename" && ! -L "$source/files/$filename" ]]; then
+          echo '  ERROR: snapshot references a missing or invalid payload' >&2
+          return 1
+        fi
+        printf 'files/%s\0' "$filename"
+      done <<< "$targets"
+    fi
+  } | tar -C "$source" --no-recursion --null -T - -I 'gzip -1' -cf "$dest/files.tar.gz"
+}
+
+if [[ -s "$DEST/brankas.db" ]] && backup_files "$DATA_DIR" "$DEST"; then
   echo "  files.tar.gz OK"
 else
   echo "  ERROR: files.tar.gz creation failed"
@@ -127,8 +153,8 @@ backup_accounts() {
       sqlite3 "$dir/brankas.db" '.timeout 10000' ".backup '$dest/$id/brankas.db'" || return 1
       [[ "$(sqlite3 "$dest/$id/brankas.db" 'PRAGMA integrity_check;')" == ok ]] || return 1
     fi
-    if [[ -d "$dir/files" ]]; then
-      tar -C "$dir" -I 'gzip -1' -cf "$dest/$id/files.tar.gz" files || return 1
+    if [[ -f "$dest/$id/brankas.db" ]]; then
+      backup_files "$dir" "$dest/$id" || return 1
       tar -tzf "$dest/$id/files.tar.gz" >/dev/null || return 1
     fi
   done <<< "$ids"

@@ -3,7 +3,6 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const net = require('net');
 const { spawn } = require('child_process');
 const express = require('express');
 const session = require('express-session');
@@ -26,8 +25,11 @@ const {
   safeVaultPath,
   createCsrf,
   createSecretsLock,
+  ipNetworkKey,
+  clientIpFromRequest,
+  createTrustedDevice,
 } = require('./lib/security');
-const { classifyFile, isAllowed, sniffFileMagic } = require('./lib/classify');
+const { PHOTO_TYPES, VIDEO_TYPES, classifyFile, isAllowed, sniffFileMagic } = require('./lib/classify');
 const { mountAuthRoutes } = require('./routes/auth');
 const { mountFilesRoutes } = require('./routes/files');
 const { mountAccounts } = require('./lib/accounts');
@@ -51,6 +53,12 @@ function createVaultApp({ dataDir: DATA_DIR, username, quotaBytes = 0, turnstile
   const DB_PATH = path.join(DATA_DIR, 'brankas.db');
   const sessionCookieName = quotaBytes ? `${COOKIE_SECURE ? '__Host-' : ''}brankas.drive.${username}.sid` : 'brankas.sid';
   const sessionCookieOptions = { path: '/', httpOnly: true, secure: COOKIE_SECURE, sameSite: 'strict' };
+  const trustedDevice = createTrustedDevice({
+    cookieName: `${COOKIE_SECURE ? '__Host-' : ''}brankas.${quotaBytes ? `drive.${username}.` : ''}trusted`,
+    secure: COOKIE_SECURE,
+    getKey: () => secrets?.sessionSecret,
+    scope: username,
+  });
   const prefix = `/drive/${username}`;
   const loginUrl = `${prefix}/`;
   const configuredMaxFileSize = Number(process.env.MAX_FILE_SIZE || 500 * 1024 * 1024);
@@ -194,6 +202,7 @@ function createVaultApp({ dataDir: DATA_DIR, username, quotaBytes = 0, turnstile
         }
         // loose temps: dec-*, zip-*, *.assembled, *.tmp — short TTL (perf + disk)
         if (
+          isUuid(path.parse(name).name) ||
           /^(dec-|zip-)/.test(name) ||
           name.endsWith('.assembled') ||
           name.endsWith('.tmp') ||
@@ -353,8 +362,6 @@ function createVaultApp({ dataDir: DATA_DIR, username, quotaBytes = 0, turnstile
       console.log('Created new dataKey (password-wrapped)');
     }
 
-    fileCrypto.setFileKey(dataKeyBuf);
-
     // SEC-A: silently upgrade wrap from v1→v2 while password is known
     if (keyWrap.needsWrapUpgrade && keyWrap.needsWrapUpgrade(secrets)) {
       try {
@@ -373,25 +380,34 @@ function createVaultApp({ dataDir: DATA_DIR, username, quotaBytes = 0, turnstile
       }
     }
 
+    fileCrypto.setFileKey(dataKeyBuf);
+    dataKeyBuf.fill(0);
     if (!quotaBytes) scheduleSealMigrate();
     return true;
   }
 
-  async function rewrapDataKeyWithNewPassword(currentPassword, newPassword) {
-    let dataKeyBuf = fileCrypto.getFileKeyCopy();
-    if (!dataKeyBuf) {
-      // vault locked in memory - unwrap with current password
-      if (keyWrap.hasWrappedKey(secrets)) {
-        dataKeyBuf = await keyWrap.unwrapDataKey(currentPassword, secrets);
-      } else if (keyWrap.hasLegacyPlainDataKey(secrets)) {
-        dataKeyBuf = fileCrypto.keyFromDataKeyHex(secrets.dataKey);
-      } else {
-        throw new Error('No file encryption key to re-wrap');
-      }
+  async function verifyVaultPassword(password, snapshot) {
+    if (!(await bcrypt.compare(password, snapshot?.passwordHash || ''))) return false;
+    if (!keyWrap.hasWrappedKey(snapshot)) return true;
+    try {
+      const key = await keyWrap.unwrapDataKey(password, snapshot);
+      key.fill(0);
+      return true;
+    } catch {
+      return false;
     }
-    const wrapped = await keyWrap.wrapDataKey(newPassword, dataKeyBuf);
-    fileCrypto.setFileKey(dataKeyBuf);
-    return wrapped;
+  }
+
+  async function rewrapDataKeyWithNewPassword(currentPassword, newPassword, snapshot) {
+    const dataKeyBuf = keyWrap.hasWrappedKey(snapshot)
+      ? await keyWrap.unwrapDataKey(currentPassword, snapshot)
+      : fileCrypto.getFileKeyCopy();
+    if (!dataKeyBuf) throw new Error('No file encryption key to re-wrap');
+    try {
+      return await keyWrap.wrapDataKey(newPassword, dataKeyBuf);
+    } finally {
+      dataKeyBuf.fill(0);
+    }
   }
 
 
@@ -438,6 +454,9 @@ function createVaultApp({ dataDir: DATA_DIR, username, quotaBytes = 0, turnstile
     const cols = db.prepare('PRAGMA table_info(files)').all().map((c) => c.name);
     if (!cols.includes('kind')) {
       db.exec(`ALTER TABLE files ADD COLUMN kind TEXT NOT NULL DEFAULT 'document'`);
+    }
+    if (!cols.includes('seal_version')) {
+      db.exec('ALTER TABLE files ADD COLUMN seal_version INTEGER');
     }
     if (!cols.includes('pinned')) {
       db.exec(`ALTER TABLE files ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`);
@@ -507,19 +526,16 @@ function createVaultApp({ dataDir: DATA_DIR, username, quotaBytes = 0, turnstile
 
   function getClientIp(req) {
     // SEC-10: only trust CF headers when request is from local cloudflared
-    const remote = req.socket.remoteAddress || '';
-    const isLocal =
-      remote === '127.0.0.1' ||
-      remote === '::1' ||
-      remote === '::ffff:127.0.0.1';
-    if (isLocal) {
-      const cf = req.headers['cf-connecting-ip'];
-      if (cf && req.headers['cf-ray']) {
-        const ip = String(cf).trim();
-        if (net.isIP(ip)) return ip;
-      }
-    }
-    return remote || 'unknown';
+    return clientIpFromRequest(req);
+  }
+
+  // Rate-limit buckets: IPv6 collapses to /64 so one host cannot rotate addresses.
+  function rateIp(ip) {
+    return ipNetworkKey(ip) || String(ip || 'unknown');
+  }
+
+  function deviceBucket(deviceId) {
+    return `login:device:${crypto.createHash('sha256').update(String(deviceId)).digest('hex').slice(0, 32)}`;
   }
 
   // SEC-04: persistent rate limits in SQLite
@@ -558,14 +574,27 @@ function createVaultApp({ dataDir: DATA_DIR, username, quotaBytes = 0, turnstile
     );
   }
 
-  function checkLoginRate(ip) {
+  /**
+   * opts.deviceId: verified trusted-device id (signed cookie from an earlier full
+   * login). Such a browser is checked against its own bucket instead of the
+   * global one, so a distributed flood cannot lock the owner out.
+   */
+  function checkLoginRate(ip, opts = {}) {
     const perIp = checkRateLimit(
-      `login:${ip}`,
+      `login:${rateIp(ip)}`,
       LOGIN_WINDOW_MS,
       LOGIN_MAX_ATTEMPTS,
       'Terlalu banyak percobaan.'
     );
     if (!perIp.ok) return perIp;
+    if (opts.deviceId) {
+      return checkRateLimit(
+        deviceBucket(opts.deviceId),
+        LOGIN_WINDOW_MS,
+        LOGIN_MAX_ATTEMPTS,
+        'Terlalu banyak percobaan.'
+      );
+    }
     return checkRateLimit(
       'login:global',
       LOGIN_WINDOW_MS,
@@ -574,8 +603,11 @@ function createVaultApp({ dataDir: DATA_DIR, username, quotaBytes = 0, turnstile
     );
   }
 
-  function recordLoginFail(ip) {
-    recordRateLimitFail(`login:${ip}`, LOGIN_WINDOW_MS, LOGIN_MAX_ATTEMPTS, LOGIN_LOCKOUT_MS);
+  function recordLoginFail(ip, opts = {}) {
+    recordRateLimitFail(`login:${rateIp(ip)}`, LOGIN_WINDOW_MS, LOGIN_MAX_ATTEMPTS, LOGIN_LOCKOUT_MS);
+    if (opts.deviceId) {
+      recordRateLimitFail(deviceBucket(opts.deviceId), LOGIN_WINDOW_MS, LOGIN_MAX_ATTEMPTS, LOGIN_LOCKOUT_MS);
+    }
     recordRateLimitFail(
       'login:global',
       LOGIN_WINDOW_MS,
@@ -584,15 +616,16 @@ function createVaultApp({ dataDir: DATA_DIR, username, quotaBytes = 0, turnstile
     );
   }
 
-  function clearLoginFails(ip) {
-    db.prepare('DELETE FROM rate_limits WHERE key = ?').run(`login:${ip}`);
+  function clearLoginFails(ip, opts = {}) {
+    db.prepare('DELETE FROM rate_limits WHERE key = ?').run(`login:${rateIp(ip)}`);
+    if (opts.deviceId) db.prepare('DELETE FROM rate_limits WHERE key = ?').run(deviceBucket(opts.deviceId));
     // Successful auth also eases global bucket so a real owner is not stuck after noisy probes
     db.prepare('DELETE FROM rate_limits WHERE key = ?').run('login:global');
   }
 
   function checkTotpRate(ip) {
     const perIp = checkRateLimit(
-      `totp:${ip}`,
+      `totp:${rateIp(ip)}`,
       TOTP_WINDOW_MS,
       TOTP_MAX_ATTEMPTS,
       'Terlalu banyak percobaan 2FA.'
@@ -607,7 +640,7 @@ function createVaultApp({ dataDir: DATA_DIR, username, quotaBytes = 0, turnstile
   }
 
   function recordTotpFail(ip) {
-    recordRateLimitFail(`totp:${ip}`, TOTP_WINDOW_MS, TOTP_MAX_ATTEMPTS, TOTP_LOCKOUT_MS);
+    recordRateLimitFail(`totp:${rateIp(ip)}`, TOTP_WINDOW_MS, TOTP_MAX_ATTEMPTS, TOTP_LOCKOUT_MS);
     recordRateLimitFail(
       'totp:global',
       TOTP_WINDOW_MS,
@@ -617,7 +650,7 @@ function createVaultApp({ dataDir: DATA_DIR, username, quotaBytes = 0, turnstile
   }
 
   function clearTotpFails(ip) {
-    db.prepare('DELETE FROM rate_limits WHERE key = ?').run(`totp:${ip}`);
+    db.prepare('DELETE FROM rate_limits WHERE key = ?').run(`totp:${rateIp(ip)}`);
     db.prepare('DELETE FROM rate_limits WHERE key = ?').run('totp:global');
   }
 
@@ -778,9 +811,9 @@ function createVaultApp({ dataDir: DATA_DIR, username, quotaBytes = 0, turnstile
     next();
   });
 
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '1mb', inflate: false }));
 
-  const sessionStore = new SqliteSessionStore({ db, ttlMs: SESSION_MAX_AGE_MS });
+  const sessionStore = new SqliteSessionStore({ db, username, ttlMs: SESSION_MAX_AGE_MS });
   if (!secrets?.sessionSecret) {
     // MINOR-02: without a stable sessionSecret, every process restart invalidates all cookies
     console.warn(
@@ -866,6 +899,7 @@ function createVaultApp({ dataDir: DATA_DIR, username, quotaBytes = 0, turnstile
   }
 
   function requireAuth(req, res, next) {
+    res.setHeader('Cache-Control', 'private, no-store');
     if (req.session?.user !== username) {
       if (req.path.startsWith('/api/')) {
         return res.status(401).json({ error: 'Belum login' });
@@ -912,7 +946,7 @@ function createVaultApp({ dataDir: DATA_DIR, username, quotaBytes = 0, turnstile
     return next();
   }
 
-  if (quotaBytes) setInterval(() => {
+  setInterval(() => {
     if (fileCrypto.hasFileKey()) maybeClearVaultKeyAfterSessionEnd();
   }, 60000).unref();
 
@@ -1219,7 +1253,12 @@ function createVaultApp({ dataDir: DATA_DIR, username, quotaBytes = 0, turnstile
 
   /** Stream file with HTTP Range - decrypts at-rest files transparently. */
   function sendFileWithRange(req, res, filePath, mimeType, opts = {}) {
-    return fileCrypto.sendEncryptedWithRange(req, res, filePath, mimeType, quotaBytes ? { ...opts, cache: 'private, no-store' } : opts);
+    const inline = mimeType === 'application/pdf' || PHOTO_TYPES.has(mimeType) || VIDEO_TYPES.has(mimeType);
+    return fileCrypto.sendEncryptedWithRange(req, res, filePath, inline ? mimeType : 'application/octet-stream', {
+      ...opts,
+      disposition: inline ? opts.disposition : 'attachment',
+      cache: 'private, no-store',
+    });
   }
 
   /** Seal plaintext vault file after upload (in place). */
@@ -1588,6 +1627,7 @@ function createVaultApp({ dataDir: DATA_DIR, username, quotaBytes = 0, turnstile
     verifyAndConsumeTotp,
     unlockVaultWithPassword,
     rewrapDataKeyWithNewPassword,
+    verifyVaultPassword,
     stripPlainDataKey,
     saveSecrets,
     withSecretsLock,
@@ -1597,6 +1637,7 @@ function createVaultApp({ dataDir: DATA_DIR, username, quotaBytes = 0, turnstile
     sessionCookieName,
     sessionCookieOptions,
     authGate,
+    trustedDevice,
     username,
     rememberAccount,
     ...(quotaBytes ? { maxPasswordBytes: 72 } : {}),
@@ -1640,8 +1681,8 @@ function createVaultApp({ dataDir: DATA_DIR, username, quotaBytes = 0, turnstile
       typeof knownHash === 'string' && /^[a-f0-9]{64}$/i.test(knownHash) ? knownHash.toLowerCase() : null;
     // Do NOT hash sync here - blocks Node event loop during multi-upload (freezes all clients)
     db.prepare(
-      `INSERT INTO files (id, filename, original_name, mime_type, size, kind, notes, content_hash, tags_json, pinned)
-       VALUES (@id, @filename, @original_name, @mime_type, @size, @kind, @notes, @content_hash, @tags_json, 0)`
+      `INSERT INTO files (id, filename, original_name, mime_type, size, kind, notes, content_hash, tags_json, pinned, seal_version)
+       VALUES (@id, @filename, @original_name, @mime_type, @size, @kind, @notes, @content_hash, @tags_json, 0, @seal_version)`
     ).run({
       id,
       filename,
@@ -1652,6 +1693,7 @@ function createVaultApp({ dataDir: DATA_DIR, username, quotaBytes = 0, turnstile
       notes: '',
       content_hash: initialHash,
       tags_json: '[]',
+      seal_version: alreadySealed ? fileCrypto.VERSION : null,
     });
     if (uploadKey) {
       try {
@@ -1710,18 +1752,13 @@ function createVaultApp({ dataDir: DATA_DIR, username, quotaBytes = 0, turnstile
     if (!stagingPath || !destPath) throw new Error('invalid paths');
     if (!fs.existsSync(stagingPath)) throw new Error('staging file missing');
     if (!fileCrypto.hasFileKey()) throw new Error('vault key unavailable');
-    if (!fileCrypto.isEncryptedFile(stagingPath)) {
-      await sealVaultFile(stagingPath);
-    }
-    if (!fileCrypto.isEncryptedFile(stagingPath)) {
-      throw new Error('refusing to commit an unencrypted vault file');
-    }
-    fs.renameSync(stagingPath, destPath);
+    await fileCrypto.encryptFile(stagingPath, destPath);
+    fs.unlinkSync(stagingPath);
     return true;
   }
 
 
-  mountFilesRoutes(app, {
+  const { requireQuota } = mountFilesRoutes(app, {
     requireAuth,
     csrfProtect,
     getClientIp,
@@ -1760,11 +1797,11 @@ function createVaultApp({ dataDir: DATA_DIR, username, quotaBytes = 0, turnstile
     PREVIEW_QUALITY,
     checkMediaRate: checkMediaRateDb,
     sealAndCommitUpload,
-    STAGING_DIR,
   });
 
   sprintHelpers = mountSprint23(app, {
     db,
+    requireQuota,
     requireAuth,
     csrfProtect,
     requireRecentAuth,
@@ -1775,9 +1812,13 @@ function createVaultApp({ dataDir: DATA_DIR, username, quotaBytes = 0, turnstile
     isUuid,
     sanitizeOriginalName,
     getSecrets: () => secrets,
-    saveSecretsAndReload,
-    updateSecrets: async (mutator) => {
-      return withSecretsLock(async () => {
+    username,
+    verifyVaultPassword,
+    updateSecrets: (snapshot, mutator) => {
+      return withSecretsLock(() => {
+        if (snapshot !== secrets) {
+          throw Object.assign(new Error('Pengaturan login berubah. Coba lagi.'), { statusCode: 409 });
+        }
         const next = mutator({ ...(secrets || {}) });
         saveSecretsAndReload(next);
         return next;
@@ -1787,14 +1828,13 @@ function createVaultApp({ dataDir: DATA_DIR, username, quotaBytes = 0, turnstile
     thumbPathFor,
     previewPathFor,
     generateCsrfToken,
-    NOTES_MAX_LEN,
     ROOT,
-    prefix: quotaBytes ? prefix : '',
     fileCrypto,
     STAGING_DIR,
     safeVaultPath,
     vaultFilePath,
     invalidateStorageCaches,
+    trustedDevice,
     checkLoginRate,
     recordLoginFail,
     clearLoginFails,

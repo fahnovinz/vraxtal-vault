@@ -348,7 +348,7 @@ test('large upload finalization is queued, polled, and never builds full plainte
   assert.match(vaultSrc, /const CHUNK_CONCURRENCY_MAX = 4/);
 });
 
-test('Ruang redesign keeps live server controls wired without weaker security claims (UI1)', () => {
+test('Ruang v143 keeps live drive status wired without weaker security claims (UI1)', () => {
   const publicDir = path.join(__dirname, '..', 'app', 'public');
   const html = fs.readFileSync(path.join(publicDir, 'vault.html'), 'utf8');
   const login = fs.readFileSync(path.join(publicDir, 'index.html'), 'utf8');
@@ -356,51 +356,67 @@ test('Ruang redesign keeps live server controls wired without weaker security cl
   const loginJs = fs.readFileSync(path.join(publicDir, 'js', 'login.js'), 'utf8');
   const materialLogin = fs.readFileSync(path.join(publicDir, 'css', 'material-login.css'), 'utf8');
 
-  assert.match(html, /id="workspaceServerBtn"/);
-  assert.match(html, /id="serverModal"/);
-  assert.match(html, /id="serverRefreshBtn"/);
-  assert.match(html, /id="viewerSecurityStatus"/);
-  assert.match(js, /workspaceServerBtn\.addEventListener\('click', openServerCenter\)/);
+  assert.match(html, /<dialog class="drive-dialog" id="driveStatus"/);
+  assert.match(html, /id="driveStatusEncryption"/);
+  assert.match(html, /id="viewerDetails"/);
+  assert.match(js, /api\('\/api\/status'/);
+  assert.match(js, /\$\('#driveStatusEncryption'\)\.textContent = data\.encryptionAtRest/);
   assert.match(js, /logoutBtn\.addEventListener\('click', lockCurrentVaultSession\)/);
-  assert.match(js, /state\.runtimeStatus = data \|\| null/);
   // Login stays password + optional TOTP; the OTP boxes only mirror the one real input.
   assert.match(materialLogin, /Authentication behavior remains password \+ optional TOTP/);
   assert.match(login, /id="login-totp"[\s\S]*autocomplete="one-time-code"/);
+  assert.match(login, /class="otp-cells" aria-hidden="true"/);
   assert.match(loginJs, /function syncOtpCells\(\)/);
+  assert.match(login, /data-pass-toggle="login-pass"/);
+  assert.match(loginJs, /\[data-pass-toggle\]/);
   assert.doesNotMatch(html + login + js + loginJs, /zero[- ]knowledge|default:\s*1234|LUKS/i);
 });
 
-test('Ruang redesign ships light/dark themes without inline scripts (UI2)', () => {
+test('Ruang v143 ships light/dark appearance without inline scripts (UI2)', () => {
   const publicDir = path.join(__dirname, '..', 'app', 'public');
-  const html = fs.readFileSync(path.join(publicDir, 'vault.html'), 'utf8');
-  const login = fs.readFileSync(path.join(publicDir, 'index.html'), 'utf8');
-  const js = fs.readFileSync(path.join(publicDir, 'js', 'vault.js'), 'utf8');
-  const theme = fs.readFileSync(path.join(publicDir, 'js', 'theme.js'), 'utf8');
-  const css = fs.readFileSync(path.join(publicDir, 'css', 'material.css'), 'utf8');
-  const loginCss = fs.readFileSync(path.join(publicDir, 'css', 'material-login.css'), 'utf8');
-  const sw = fs.readFileSync(path.join(publicDir, 'sw.js'), 'utf8');
+  const read = (p) => fs.readFileSync(path.join(publicDir, p), 'utf8');
+  const html = read('vault.html');
+  const login = read('index.html');
+  const js = read('js/vault.js');
+  const appearanceJs = read('js/appearance.js');
+  const appearanceCss = read('css/appearance.css');
+  const css = read('css/material.css');
+  const sw = read('sw.js');
 
+  assert.equal(fs.existsSync(path.join(publicDir, 'js', 'theme.js')), false, 'v136 theme.js is replaced by appearance.js');
   for (const page of [html, login]) {
-    // theme.js must run before the stylesheets (no flash) and CSP forbids inline <script>.
-    assert.ok(page.indexOf('/js/theme.js?v=') < page.indexOf('/css/'), 'theme.js must load before CSS');
+    const head = page.slice(0, page.indexOf('</head>'));
+    // appearance.js sets data-theme from <head> (no flash); appearance.css overrides the older sheets.
+    assert.ok(head.includes('/js/appearance.js?v='), 'appearance.js must load in <head>');
+    assert.ok(head.lastIndexOf('/css/appearance.css?v=') > head.lastIndexOf('/css/material'), 'appearance.css must load last');
     assert.doesNotMatch(page, /<script>(?!<\/script>)/, 'no inline scripts under script-src self');
-    assert.match(page, /data-theme-toggle/);
+    assert.match(page, /<select id="appearanceMode">/);
+    assert.doesNotMatch(page, /data-theme-toggle|\/js\/theme\.js/);
   }
-  assert.match(sw, /'\/js\/theme\.js\?v=' \+ APP_VERSION/);
-  assert.match(theme, /prefers-color-scheme: dark/);
-  assert.match(theme, /localStorage\.setItem\(KEY, next\)/);
-  for (const sheet of [css, loginCss]) {
-    assert.match(sheet, /:root\[data-theme="dark"\]\s*\{/);
-    assert.match(sheet, /--accent:\s*#2f5bff/);
+  assert.match(sw, /'\/js\/appearance\.js\?v=' \+ APP_VERSION/);
+  assert.match(sw, /'\/css\/appearance\.css\?v=' \+ APP_VERSION/);
+  assert.doesNotMatch(sw, /theme\.js/);
+  assert.match(appearanceJs, /prefers-color-scheme: dark/);
+  assert.match(appearanceJs, /localStorage\.setItem\(key, mode\)/);
+  assert.match(appearanceCss, /:root\[data-theme='dark'\]\s*\{/);
+  assert.match(appearanceCss, /--accent:\s*#2f5bff/);
+  // Theme tokens used by style.css must exist in both palettes so light mode has no dark-only colors.
+  const lightRoot = appearanceCss.slice(0, appearanceCss.indexOf(':root[data-theme='));
+  const darkRoot = appearanceCss.slice(appearanceCss.indexOf(':root[data-theme='));
+  for (const token of ['--danger-text', '--hover', '--overlay', '--topbar-bg', '--warn-soft']) {
+    assert.match(lightRoot, new RegExp(token + ':'), token + ' missing in light palette');
+    assert.match(darkRoot, new RegExp(token + ':'), token + ' missing in dark palette');
   }
-  // Phone: list rows, floating upload button outside the (transformed) app bar.
-  assert.match(html, /id="mobileUploadFab"/);
-  assert.ok(html.indexOf('id="mobileUploadFab"') > html.indexOf('</header>'), 'FAB must live outside the topbar');
-  assert.match(js, /bindUpload\(\$\('#mobileUploadFab'\)\)/);
+  // Phone: bottom nav with its own upload action; list/grid layout toggle.
+  assert.match(html, /<nav class="drive-bottom-nav"/);
+  assert.ok(html.indexOf('class="drive-bottom-nav"') > html.indexOf('</header>'), 'bottom nav must live outside the topbar');
+  assert.match(html, /id="libraryLayoutToggle"/);
+  assert.match(js, /document\.body\.dataset\.libraryLayout = grid \? 'grid' : 'list'/);
   assert.match(js, /function favoriteButtonHtml\(item\)/);
-  assert.match(css, /Phones: files as list rows with persistent metadata/);
-  assert.match(css, /\.material-app-v2 \.media-open\s*\{[\s\S]*grid-template-columns: 84px/);
-  assert.doesNotMatch(css, /container:\s*vault-shell/, 'a size container would trap fixed bars inside the shell');
+  assert.match(css, /\.library-layout-toggle \{ display: none; \}/);
+  // .vault-shell is an inline-size query container; keep the fixed bottom nav outside it anyway.
+  assert.ok(html.indexOf('class="drive-bottom-nav"') > html.indexOf('</main>'), 'bottom nav must sit outside the shell');
+  assert.doesNotMatch(css, /container(?:-type)?:\s*[\w-]*\s*\/?\s*size\b/, 'a full size container would trap fixed bars');
 });
 
 test('new features DB tables and share link encryption bundle helper test', async (t) => {

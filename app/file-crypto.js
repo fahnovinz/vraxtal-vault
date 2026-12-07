@@ -3,19 +3,12 @@
 /**
  * At-rest encryption for vault files (AES-256-GCM, chunked).
  *
- * File layout (version 1):
- *   Header 32 bytes:
- *     0-3   magic "VXT1"
- *     4     version = 1
- *     5-7   reserved
- *     8-11  chunkSize uint32 LE
- *     12-19 plainSize uint64 LE
- *     20-31 fileNonce (12 bytes) - IV base
- *   Then for each chunk i:
- *     ciphertext (L bytes, L = min(chunkSize, remaining plain))
- *     authTag (16 bytes)
- *
- * IV per chunk = fileNonce[0..7] || uint32BE(i)
+ * Both versions use a 32-byte header (magic, version, reserved bytes,
+ * chunk size, plaintext size, and a 12-byte file nonce). VXT2 has a
+ * 16-byte GCM tag immediately after the header and derives a separate
+ * AES key for each file. The header tag uses the reserved last IV.
+ * Each payload chunk is followed by its own 16-byte GCM tag.
+ * VXT1 remains readable with its original key and 32-byte header.
  *
  * Range reads decrypt only needed chunks (video scrub stays workable).
  */
@@ -26,10 +19,13 @@ const crypto = require('crypto');
 const { Readable } = require('stream');
 const { pipeline } = require('stream/promises');
 
-const MAGIC = Buffer.from('VXT1');
-const VERSION = 1;
-const HEADER_SIZE = 32;
+const LEGACY_MAGIC = Buffer.from('VXT1');
+const MAGIC = Buffer.from('VXT2');
+const VERSION = 2;
+const HEADER_BYTES = 32;
 const TAG_SIZE = 16;
+const HEADER_SIZE = HEADER_BYTES + TAG_SIZE;
+const HEADER_IV_INDEX = 0xffffffff;
 const DEFAULT_CHUNK = 1024 * 1024; // 1 MiB plain per chunk
 
 function createFileCrypto() {
@@ -158,7 +154,10 @@ function createFileCrypto() {
   }
 
   function isEncryptedBuffer(buf) {
-    return Buffer.isBuffer(buf) && buf.length >= HEADER_SIZE && buf.subarray(0, 4).equals(MAGIC);
+    if (!Buffer.isBuffer(buf)) return false;
+    const mark = buf.subarray(0, 4);
+    return (buf.length >= HEADER_SIZE && mark.equals(MAGIC)) ||
+      (buf.length >= HEADER_BYTES && mark.equals(LEGACY_MAGIC));
   }
 
   function isEncryptedFile(filePath) {
@@ -167,7 +166,7 @@ function createFileCrypto() {
       try {
         const hdr = Buffer.alloc(4);
         const n = fs.readSync(fd, hdr, 0, 4, 0);
-        return n === 4 && hdr.equals(MAGIC);
+        return n === 4 && (hdr.equals(MAGIC) || hdr.equals(LEGACY_MAGIC));
       } finally {
         fs.closeSync(fd);
       }
@@ -176,18 +175,20 @@ function createFileCrypto() {
     }
   }
 
-  function readHeader(filePath) {
+  function readHeader(filePath, key = _key) {
     const fd = fs.openSync(filePath, 'r');
     try {
-      const hdr = Buffer.alloc(HEADER_SIZE);
-      const n = fs.readSync(fd, hdr, 0, HEADER_SIZE, 0);
-      if (n < HEADER_SIZE || !hdr.subarray(0, 4).equals(MAGIC)) {
-        return null;
-      }
+      const hdr = Buffer.alloc(HEADER_BYTES);
+      const n = fs.readSync(fd, hdr, 0, HEADER_BYTES, 0);
+      const mark = hdr.subarray(0, 4);
+      const current = mark.equals(MAGIC);
+      if (n < 4 || (!current && !mark.equals(LEGACY_MAGIC))) return null;
+      if (n !== HEADER_BYTES) throw new Error('Encrypted header is truncated');
       const version = hdr[4];
-      if (version !== VERSION) {
+      if (version !== (current ? VERSION : 1)) {
         throw new Error(`Unsupported vault crypto version ${version}`);
       }
+      const headerSize = current ? HEADER_SIZE : HEADER_BYTES;
       const chunkSize = hdr.readUInt32LE(8);
       const plainSizeBig = hdr.readBigUInt64LE(12);
       if (plainSizeBig > BigInt(Number.MAX_SAFE_INTEGER)) {
@@ -199,24 +200,49 @@ function createFileCrypto() {
         throw new Error('Invalid chunkSize in encrypted file');
       }
       const chunks = plainSize === 0 ? 0 : Math.ceil(plainSize / chunkSize);
-      const expectedSize = HEADER_SIZE + plainSize + chunks * TAG_SIZE;
+      if (chunks > HEADER_IV_INDEX) throw new Error('Encrypted file has too many chunks');
+      const expectedSize = headerSize + plainSize + chunks * TAG_SIZE;
       if (!Number.isSafeInteger(expectedSize) || fs.fstatSync(fd).size !== expectedSize) {
         throw new Error('Encrypted file length does not match header');
       }
-      return { version, chunkSize, plainSize, fileNonce };
+      if (current) {
+        if (!key) throw new Error('File encryption key not configured (vault locked)');
+        const tag = Buffer.alloc(TAG_SIZE);
+        const fileKey = deriveFileKey(key, fileNonce);
+        try {
+          if (fs.readSync(fd, tag, 0, TAG_SIZE, HEADER_BYTES) !== TAG_SIZE ||
+              !crypto.timingSafeEqual(tag, headerTag(fileKey, fileNonce, hdr))) {
+            throw new Error('Encrypted header authentication failed');
+          }
+        } finally {
+          fileKey.fill(0);
+        }
+      }
+      return { version, chunkSize, plainSize, fileNonce, headerSize };
     } finally {
       fs.closeSync(fd);
     }
   }
 
-  function writeHeader(chunkSize, plainSize, fileNonce) {
-    const hdr = Buffer.alloc(HEADER_SIZE);
+  function writeHeader(chunkSize, plainSize, fileNonce, fileKey) {
+    const hdr = Buffer.alloc(HEADER_BYTES);
     MAGIC.copy(hdr, 0);
     hdr[4] = VERSION;
     hdr.writeUInt32LE(chunkSize, 8);
     hdr.writeBigUInt64LE(BigInt(plainSize), 12);
     fileNonce.copy(hdr, 20);
-    return hdr;
+    return Buffer.concat([hdr, headerTag(fileKey, fileNonce, hdr)]);
+  }
+
+  function deriveFileKey(key, fileNonce) {
+    return crypto.createHmac('sha256', key).update('VRAXTAL VXT2 file key\0').update(fileNonce).digest();
+  }
+
+  function headerTag(fileKey, nonce, header) {
+    const cipher = crypto.createCipheriv('aes-256-gcm', fileKey, ivForChunk(nonce, HEADER_IV_INDEX));
+    cipher.setAAD(header);
+    cipher.final();
+    return cipher.getAuthTag();
   }
 
   function ivForChunk(fileNonce, chunkIndex) {
@@ -250,16 +276,18 @@ function createFileCrypto() {
       throw new Error('invalid encryption chunk size');
     }
     const lease = acquireKeyLease();
-    const key = lease.key;
-    const tmp = `${destPath}.${process.pid}.${Date.now()}.enc.tmp`;
+    const fileNonce = crypto.randomBytes(12);
+    const key = deriveFileKey(lease.key, fileNonce);
+    const tmp = `${destPath}.${crypto.randomBytes(12).toString('hex')}.enc.tmp`;
     let out = null;
     let fd = null;
     try {
-      const plainSize = fs.statSync(srcPath).size;
-      const fileNonce = crypto.randomBytes(12);
+      const buffer = Buffer.isBuffer(srcPath) ? srcPath : null;
+      const plainSize = buffer ? buffer.length : fs.statSync(srcPath).size;
+      if (Math.ceil(plainSize / chunkSize) > HEADER_IV_INDEX) throw new Error('Source has too many chunks');
       out = await fs.promises.open(tmp, 'wx', 0o600);
-      await writeAll(out, writeHeader(chunkSize, plainSize, fileNonce));
-      fd = fs.openSync(srcPath, 'r');
+      await writeAll(out, writeHeader(chunkSize, plainSize, fileNonce, key));
+      if (!buffer) fd = fs.openSync(srcPath, 'r');
       let offset = 0;
       let chunkIndex = 0;
       const plainBuf = Buffer.alloc(chunkSize);
@@ -267,7 +295,9 @@ function createFileCrypto() {
         const toRead = Math.min(chunkSize, plainSize - offset);
         let filled = 0;
         while (filled < toRead) {
-          const n = fs.readSync(fd, plainBuf, filled, toRead - filled, offset + filled);
+          const n = buffer
+            ? buffer.copy(plainBuf, filled, offset + filled, offset + toRead)
+            : fs.readSync(fd, plainBuf, filled, toRead - filled, offset + filled);
           if (n <= 0) break;
           filled += n;
         }
@@ -322,13 +352,14 @@ function createFileCrypto() {
           /* ignore cleanup error */
         }
       }
+      key.fill(0);
       lease.release();
     }
   }
 
   /**
    * Encrypt an ordered list of plaintext part files directly into one vault file.
-   * This keeps the VXT1 format identical to encryptFile(), but avoids creating a
+   * This uses the same format as encryptFile(), but avoids creating a
    * full-size assembled plaintext file first. The returned hash covers plaintext.
    */
   async function encryptParts(partPaths, destPath, opts = {}) {
@@ -337,7 +368,7 @@ function createFileCrypto() {
     if (!Array.isArray(partPaths) || partPaths.length < 1) {
       throw new Error('part files required');
     }
-    if (!Number.isSafeInteger(plainSize) || plainSize < 1) {
+    if (!Number.isSafeInteger(plainSize) || plainSize < 1 || Math.ceil(plainSize / chunkSize) > HEADER_IV_INDEX) {
       throw new Error('invalid plaintext size');
     }
     if (!Number.isInteger(chunkSize) || chunkSize < 1024 || chunkSize > 16 * 1024 * 1024) {
@@ -345,11 +376,11 @@ function createFileCrypto() {
     }
 
     const lease = acquireKeyLease();
-    const key = lease.key;
-    const tmp = `${destPath}.${process.pid}.${Date.now()}.enc.tmp`;
+    const fileNonce = crypto.randomBytes(12);
+    const key = deriveFileKey(lease.key, fileNonce);
+    const tmp = `${destPath}.${crypto.randomBytes(12).toString('hex')}.enc.tmp`;
     const hash = crypto.createHash('sha256');
     const plainBuf = Buffer.alloc(chunkSize);
-    const fileNonce = crypto.randomBytes(12);
     let out = null;
     let input = null;
     let totalRead = 0;
@@ -371,7 +402,7 @@ function createFileCrypto() {
 
     try {
       out = await fs.promises.open(tmp, 'wx', 0o600);
-      await writeAll(out, writeHeader(chunkSize, plainSize, fileNonce));
+      await writeAll(out, writeHeader(chunkSize, plainSize, fileNonce, key));
 
       for (const partPath of partPaths) {
         input = await fs.promises.open(partPath, 'r');
@@ -429,6 +460,7 @@ function createFileCrypto() {
       }
       throw err;
     } finally {
+      key.fill(0);
       lease.release();
     }
   }
@@ -451,10 +483,6 @@ function createFileCrypto() {
     }
   }
 
-  function diskChunkBase(chunkIndex, chunkSize) {
-    return HEADER_SIZE + chunkIndex * (chunkSize + TAG_SIZE);
-  }
-
   /**
    * Decrypt plaintext byte range using an already-open fd + header meta.
    * Keeps streaming paths from open/close-ing the file on every MiB.
@@ -474,7 +502,7 @@ function createFileCrypto() {
     for (let ci = firstChunk; ci <= lastChunk; ci++) {
       const plainChunkStart = ci * chunkSize;
       const plainChunkLen = Math.min(chunkSize, plainSize - plainChunkStart);
-      const diskBase = diskChunkBase(ci, chunkSize);
+      const diskBase = meta.headerSize + ci * (chunkSize + TAG_SIZE);
       const encBuf = Buffer.alloc(plainChunkLen);
       const tag = Buffer.alloc(TAG_SIZE);
       const encRead = fs.readSync(fd, encBuf, 0, plainChunkLen, diskBase);
@@ -501,7 +529,7 @@ function createFileCrypto() {
    * Decrypt plaintext byte range [start, end] inclusive -> Buffer
    */
   function decryptRangeWithKey(filePath, start, end, key) {
-    const meta = readHeader(filePath);
+    const meta = readHeader(filePath, key);
     if (!meta) {
       // legacy plain file
       const st = fs.statSync(filePath);
@@ -520,9 +548,11 @@ function createFileCrypto() {
     }
 
     const fd = fs.openSync(filePath, 'r');
+    const fileKey = meta.version === VERSION ? deriveFileKey(key, meta.fileNonce) : key;
     try {
-      return decryptRangeWithFd(fd, meta, start, end, key);
+      return decryptRangeWithFd(fd, meta, start, end, fileKey);
     } finally {
+      if (fileKey !== key) fileKey.fill(0);
       fs.closeSync(fd);
     }
   }
@@ -537,8 +567,11 @@ function createFileCrypto() {
   }
 
   /** Full plaintext size (from header or stat). */
-  function getPlainSize(filePath) {
+  function getPlainSize(filePath, expectedVersion) {
     const meta = readHeader(filePath);
+    if (expectedVersion && meta?.version !== expectedVersion) {
+      throw new Error('Vault file seal is missing or uses the wrong format');
+    }
     if (meta) return meta.plainSize;
     return fs.statSync(filePath).size;
   }
@@ -573,9 +606,7 @@ function createFileCrypto() {
     }
 
     const meta = readHeader(filePath);
-    if (!meta) {
-      return fs.createReadStream(filePath, opts);
-    }
+    if (!meta) throw new Error('Encrypted file header is missing');
 
     const plainSize = meta.plainSize;
     const start = Math.max(0, Number.isFinite(Number(opts.start)) ? Number(opts.start) : 0);
@@ -592,6 +623,7 @@ function createFileCrypto() {
 
     async function* decryptChunks() {
       const lease = acquireKeyLease();
+      const fileKey = meta.version === VERSION ? deriveFileKey(lease.key, meta.fileNonce) : lease.key;
       let fd = null;
       try {
         if (start > end || plainSize === 0) return;
@@ -599,7 +631,7 @@ function createFileCrypto() {
         let sinceYield = 0;
         for (let offset = start; offset <= end; offset += chunkSize) {
           const chunkEnd = Math.min(end, offset + chunkSize - 1);
-          const buf = decryptRangeWithFd(fd, meta, offset, chunkEnd, lease.key);
+          const buf = decryptRangeWithFd(fd, meta, offset, chunkEnd, fileKey);
           yield buf;
           sinceYield += buf.length;
           if (sinceYield >= yieldEveryBytes) {
@@ -615,6 +647,7 @@ function createFileCrypto() {
             /* ignore */
           }
         }
+        if (fileKey !== lease.key) fileKey.fill(0);
         lease.release();
       }
     }
@@ -683,7 +716,7 @@ function createFileCrypto() {
   function sendEncryptedWithRange(req, res, filePath, mimeType, opts = {}) {
     let plainSize;
     try {
-      plainSize = getPlainSize(filePath);
+      plainSize = getPlainSize(filePath, opts.expectedVersion);
     } catch {
       return res.status(404).json({ error: 'File hilang di disk' });
     }
@@ -892,6 +925,7 @@ function createFileCrypto() {
     migrateDirectory,
     DEFAULT_CHUNK,
     HEADER_SIZE,
+    VERSION,
   };
 }
 

@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '136';
+const APP_VERSION = '143';
 const CACHE = 'vraxtal-vault-v' + APP_VERSION;
 
 // Static shell assets - NEVER precache /vault or index.html (session/CSRF)
@@ -13,9 +13,10 @@ const PRECACHE = [
   '/css/material.css?v=' + APP_VERSION,
   '/css/login.css?v=' + APP_VERSION,
   '/css/material-login.css?v=' + APP_VERSION,
+  '/css/appearance.css?v=' + APP_VERSION,
+  '/js/appearance.js?v=' + APP_VERSION,
   '/js/vault.js?v=' + APP_VERSION,
   '/js/login.js?v=' + APP_VERSION,
-  '/js/theme.js?v=' + APP_VERSION,
   '/branding/app-icon-192.png?v=' + APP_VERSION,
   '/branding/app-icon-512.png?v=' + APP_VERSION,
   '/branding/app-icon-192-maskable.png?v=' + APP_VERSION,
@@ -106,7 +107,7 @@ self.addEventListener('fetch', function (event) {
           '<!doctype html><html lang="id"><meta charset="utf-8">' +
             '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">' +
             '<meta name="theme-color" content="#0a0e1a">' +
-            '<title>VRAXTAL VAULT - Offline</title>' +
+            '<title>VRAXTAL Vault · Offline</title>' +
             '<body style="margin:0;min-height:100dvh;display:flex;align-items:center;justify-content:center;' +
             'font-family:ui-monospace,monospace;background:#0a0e1a;color:#c9a227;padding:2rem;text-align:center">' +
             '<div><p style="letter-spacing:0.2em;font-size:14px;margin:0 0 12px">OFFLINE</p>' +

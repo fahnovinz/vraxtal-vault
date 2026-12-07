@@ -4,6 +4,7 @@
  * ARCH-01: path / token / CSRF helpers (pure utilities)
  */
 const fs = require('fs');
+const net = require('net');
 const path = require('path');
 const crypto = require('crypto');
 
@@ -93,6 +94,142 @@ function createSecretsLock() {
 // F8: removed unused createRequireAuth / createMediaRateLimiter — production uses
 // server.js requireAuth (session + crypto-lock + absolute ceiling) and SQLite media rate limits.
 
+/**
+ * Rate-limit identity for an IP: IPv4 as-is, IPv6 collapsed to its /64.
+ * One host usually owns a whole /64, so keying on the full IPv6 address lets a
+ * single machine rotate through unlimited "IPs" and dodge per-IP limits.
+ */
+function ipNetworkKey(ip) {
+  const value = String(ip || '');
+  if (net.isIPv4(value)) return `4:${value}`;
+  if (!net.isIPv6(value) || value.includes('%')) return null;
+  const canonical = new URL(`http://[${value}]/`).hostname.slice(1, -1);
+  const [left, right] = canonical.split('::');
+  const head = left ? left.split(':') : [];
+  const tail = right ? right.split(':') : [];
+  const words = right === undefined ? head : [...head, ...Array(8 - head.length - tail.length).fill('0'), ...tail];
+  if (words.slice(0, 6).join(':') === '0:0:0:0:0:ffff') {
+    const hex = words.slice(6).map((word) => word.padStart(4, '0')).join('');
+    return `4:${hex.match(/../g).map((byte) => parseInt(byte, 16)).join('.')}`;
+  }
+  return `6:${words.slice(0, 4).join(':')}/64`;
+}
+
+/** Client IP. CF-Connecting-IP is trusted only from the local cloudflared hop (SEC-10). */
+function clientIpFromRequest(req) {
+  const remote = req.socket.remoteAddress || '';
+  const isLocal = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+  if (isLocal) {
+    const cf = req.headers['cf-connecting-ip'];
+    if (cf && req.headers['cf-ray']) {
+      const ip = String(cf).trim();
+      if (net.isIP(ip)) return ip;
+    }
+  }
+  return remote || 'unknown';
+}
+
+/**
+ * Serialize password hashing (one vCPU) without rejecting concurrent users.
+ * Waiters queue instead of getting 429; priority waiters (signed-in or trusted
+ * device) go first and have their own capacity, so anonymous floods cannot
+ * starve the owner. Over capacity or after maxWaitMs the caller gets 429.
+ */
+function createAuthQueue({ maxWaiting = 4, maxPriorityWaiting = 4, maxWaitMs = 20000 } = {}) {
+  const high = [];
+  const normal = [];
+  let running = false;
+
+  function pump() {
+    if (running) return;
+    const next = high.shift() || normal.shift();
+    if (!next) return;
+    clearTimeout(next.timer);
+    if (next.cancelled && next.cancelled()) {
+      next.resolve(undefined);
+      pump();
+      return;
+    }
+    running = true;
+    Promise.resolve()
+      .then(next.task)
+      .then(next.resolve, next.reject)
+      .finally(() => {
+        running = false;
+        pump();
+      });
+  }
+
+  function busyError() {
+    return Object.assign(new Error('Server sedang memverifikasi login lain. Coba lagi sebentar.'), {
+      statusCode: 429,
+      authQueueFull: true,
+    });
+  }
+
+  return {
+    get busy() {
+      return running || high.length > 0 || normal.length > 0;
+    },
+    get size() {
+      return (running ? 1 : 0) + high.length + normal.length;
+    },
+    run(task, { priority = false, cancelled = null } = {}) {
+      return new Promise((resolve, reject) => {
+        const list = priority ? high : normal;
+        const cap = priority ? maxPriorityWaiting : maxWaiting;
+        if (running && list.length >= cap) return reject(busyError());
+        const entry = { task, resolve, reject, cancelled, timer: null };
+        entry.timer = setTimeout(() => {
+          const index = list.indexOf(entry);
+          if (index >= 0) {
+            list.splice(index, 1);
+            reject(busyError());
+          }
+        }, maxWaitMs);
+        entry.timer.unref?.();
+        list.push(entry);
+        pump();
+      });
+    },
+  };
+}
+
+/**
+ * Signed long-lived marker set after a full successful login. It never
+ * authenticates anything by itself; it only lets the owner's own browser skip
+ * the global (distributed) lockout and jump the auth queue.
+ */
+function createTrustedDevice({ cookieName, secure, getKey, scope }) {
+  const pattern = new RegExp(`(?:^|;\\s*)${cookieName.replace(/[.]/g, '\\.')}=([a-f0-9]{64})\\.([a-f0-9]{64})(?:;|$)`);
+  function sign(id) {
+    const key = getKey();
+    if (!key) return null;
+    return crypto.createHmac('sha256', key).update(`trusted-device:${scope}:${id}`).digest('hex');
+  }
+  return {
+    read(req) {
+      const match = pattern.exec(req.headers.cookie || '');
+      if (!match) return null;
+      const expected = sign(match[1]);
+      return expected && safeEqualStr(expected, match[2]) ? match[1] : null;
+    },
+    issue(req, res) {
+      const id = this.read(req) || crypto.randomBytes(32).toString('hex');
+      const mac = sign(id);
+      if (!mac) return null;
+      res.cookie(cookieName, `${id}.${mac}`, {
+        path: '/',
+        httpOnly: true,
+        secure,
+        sameSite: 'strict',
+        maxAge: 365 * 24 * 60 * 60 * 1000,
+      });
+      return id;
+    },
+  };
+}
+
 module.exports = {
   isUuid,
   sanitizeOriginalName,
@@ -100,4 +237,8 @@ module.exports = {
   safeVaultPath,
   createCsrf,
   createSecretsLock,
+  ipNetworkKey,
+  clientIpFromRequest,
+  createAuthQueue,
+  createTrustedDevice,
 };

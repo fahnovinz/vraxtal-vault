@@ -9,8 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { v4: uuidv4 } = require('uuid');
-const bcrypt = require('bcryptjs');
-const archiver = require('archiver');
+const { ZipArchive } = require('archiver');
 const { generateSecret, verifyTotp, verifyAndConsumeTotp, otpauthUrl } = require('./totp');
 const passkey = require('./passkey');
 const {
@@ -28,10 +27,12 @@ const MAX_ZIP_TICKETS = 256;
 const MAX_BULK_ZIP_BYTES = 2 * 1024 * 1024 * 1024;
 const RECOVERY_CODE_COUNT = 10;
 const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const MAX_NOTE_BYTES = 64 * 1024;
 
 function mountSprint23(app, ctx) {
   const {
     db,
+    requireQuota,
     requireAuth,
     csrfProtect,
     getClientIp,
@@ -41,17 +42,16 @@ function mountSprint23(app, ctx) {
     isUuid,
     sanitizeOriginalName,
     getSecrets,
-    saveSecretsAndReload,
-    updateSecrets,
+    username,
+    verifyVaultPassword,
+    updateSecrets: mutateSecrets,
     requireRecentAuth,
     sendFileWithRange,
     thumbPathFor,
     previewPathFor,
     generateCsrfToken,
-    NOTES_MAX_LEN,
     invalidateStorageCaches,
     ROOT,
-    prefix = '',
     fileCrypto,
     STAGING_DIR,
     vaultFilePath,
@@ -62,16 +62,13 @@ function mountSprint23(app, ctx) {
     checkTotpRate,
     recordTotpFail,
     clearTotpFails,
+    trustedDevice,
   } = ctx;
 
   // Forward async handler rejections to Express — Express 4 does not catch
   // them and an unhandled rejection crashes the process (Node >=15).
   const ah = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
-  const mutateSecrets =
-    typeof updateSecrets === 'function'
-      ? updateSecrets
-      : async (mutator) => saveSecretsAndReload(mutator({ ...(getSecrets() || {}) }));
   const recentAuth =
     typeof requireRecentAuth === 'function'
       ? requireRecentAuth
@@ -92,7 +89,7 @@ function mountSprint23(app, ctx) {
       db.exec(`ALTER TABLE files ADD COLUMN tags_json TEXT DEFAULT '[]'`);
     }
 
-    // FEAT-01: share_links table is now enabled for encrypted temporary share links.
+    // Keep the legacy share_links schema for revocation and purge.
 
     db.exec(`
       CREATE INDEX IF NOT EXISTS idx_files_deleted ON files(deleted_at);
@@ -132,6 +129,11 @@ function mountSprint23(app, ctx) {
       );
       CREATE INDEX IF NOT EXISTS idx_versions_file ON file_versions(file_id);
     `);
+
+    const versionCols = db.prepare('PRAGMA table_info(file_versions)').all();
+    if (!versionCols.some((col) => col.name === 'seal_version')) {
+      db.exec('ALTER TABLE file_versions ADD COLUMN seal_version INTEGER');
+    }
 
     // CODE-01: indexed relational tags
     migrateFileTags(db);
@@ -303,10 +305,34 @@ function mountSprint23(app, ctx) {
     }
   }
 
+  const queueCleanup = db.prepare(
+    `INSERT INTO purge_cleanup(file_path, created_at, last_error)
+     VALUES (?, ?, 'queued') ON CONFLICT(file_path) DO NOTHING`
+  );
+
+  function cleanupStillReferenced(filePath) {
+    const p = path.resolve(filePath);
+    const name = path.basename(p);
+    if (path.dirname(p) === path.resolve(FILES_DIR)) {
+      return db.prepare('SELECT 1 FROM files WHERE filename = ? UNION ALL SELECT 1 FROM file_versions WHERE stored_filename = ? LIMIT 1').get(name, name);
+    }
+    if (path.dirname(p) === path.resolve(THUMB_DIR)) {
+      const id = name.replace(/(?:_p)?\.jpg$/, '');
+      return db.prepare('SELECT 1 FROM files WHERE id = ?').get(id);
+    }
+    return false;
+  }
+
   function retryPurgeCleanup() {
     try {
       const rows = db.prepare('SELECT file_path FROM purge_cleanup ORDER BY created_at LIMIT 200').all();
-      for (const row of rows) unlinkOrQueue(row.file_path);
+      for (const { file_path: filePath } of rows) {
+        if (cleanupStillReferenced(filePath)) {
+          db.prepare('DELETE FROM purge_cleanup WHERE file_path = ?').run(filePath);
+        } else {
+          unlinkOrQueue(filePath);
+        }
+      }
     } catch (err) {
       console.warn('purge cleanup retry:', err.message);
     }
@@ -318,33 +344,15 @@ function mountSprint23(app, ctx) {
       err.statusCode = 409;
       throw err;
     }
-    const filename = row?.filename;
-    const fileP =
-      filename && vaultFilePath
-        ? vaultFilePath(filename)
-        : filename
-          ? path.join(FILES_DIR, path.basename(filename))
-          : null;
-    const paths = [fileP, thumbPathFor(id), previewPathFor(id)].filter(Boolean);
-    // Queue paths BEFORE the metadata tx: if the process dies between the row
-    // delete and the unlink, retryPurgeCleanup still has every path on record.
-    for (const p of paths) {
-      try {
-        db.prepare(
-          `INSERT INTO purge_cleanup(file_path, created_at, last_error)
-           VALUES (?, ?, 'queued')
-           ON CONFLICT(file_path) DO NOTHING`
-        ).run(p, Date.now());
-      } catch {
-        /* best effort */
-      }
-    }
+    const paths = [vaultFilePath(row.filename), thumbPathFor(id), previewPathFor(id)].filter(Boolean);
     const deleteMetadata = db.transaction(() => {
-      try {
-        db.prepare('DELETE FROM share_links WHERE file_id = ?').run(id);
-      } catch {
-        /* SEC-03: share_links may not exist */
+      const versions = db.prepare('SELECT stored_filename FROM file_versions WHERE file_id = ?').all(id);
+      for (const version of versions) {
+        const filePath = vaultFilePath(version.stored_filename);
+        if (filePath) paths.push(filePath);
       }
+      db.prepare('DELETE FROM share_links WHERE file_id = ?').run(id);
+      db.prepare('DELETE FROM file_versions WHERE file_id = ?').run(id);
       db.prepare('DELETE FROM file_tags WHERE file_id = ?').run(id);
       try {
         db.prepare('DELETE FROM files_fts WHERE id = ?').run(id);
@@ -355,11 +363,14 @@ function mountSprint23(app, ctx) {
         .prepare('DELETE FROM files WHERE id = ? AND deleted_at IS NOT NULL')
         .run(id);
       if (result.changes !== 1) throw new Error('File tidak lagi berada di trash');
+      for (const p of paths) {
+        if (!cleanupStillReferenced(p)) queueCleanup.run(p, Date.now());
+      }
     });
     deleteMetadata();
     let cleanupPending = 0;
     for (const filePath of paths) {
-      if (!unlinkOrQueue(filePath)) cleanupPending += 1;
+      if (!cleanupStillReferenced(filePath) && !unlinkOrQueue(filePath)) cleanupPending += 1;
     }
     if (typeof invalidateStorageCaches === 'function') invalidateStorageCaches();
     return { cleanupPending };
@@ -602,7 +613,7 @@ function mountSprint23(app, ctx) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
 
     // Most payloads are pre-compressed; level 1 keeps the 1-vCPU VPS responsive.
-    const archive = archiver('zip', { zlib: { level: 1 } });
+    const archive = new ZipArchive({ zlib: { level: 1 } });
     let aborted = false;
     const appendedStreams = [];
     const abort = () => {
@@ -650,6 +661,7 @@ function mountSprint23(app, ctx) {
           name = `${path.basename(name, ext)} (${duplicateIndex})${ext}`;
         }
         if (aborted) break;
+        fileCrypto.getPlainSize(filePath, row.seal_version);
         const entryStream = fileCrypto.createDecryptedReadStream(filePath);
         appendedStreams.push(entryStream);
         archive.append(entryStream, { name });
@@ -694,7 +706,7 @@ function mountSprint23(app, ctx) {
       });
       return res.json({
         ok: true,
-        downloadUrl: `/api/files/bulk-zip-download/${token}`,
+        downloadUrl: `${req.baseUrl || '/api'}/files/bulk-zip-download/${token}`,
         expiresAt,
         count: rows.length,
         totalBytes,
@@ -713,10 +725,10 @@ function mountSprint23(app, ctx) {
       return res.status(404).json({ error: 'Tiket ZIP tidak valid' });
     }
     const ticket = zipTickets.get(token);
-    zipTickets.delete(token);
     if (!ticket || ticket.expiresAt < Date.now() || ticket.ownerHash !== zipOwnerHash(req)) {
       return res.status(404).json({ error: 'Tiket ZIP sudah kedaluwarsa' });
     }
+    zipTickets.delete(token);
     return streamBulkZip(req, res, ticket.ids);
   }));
 
@@ -820,10 +832,24 @@ function mountSprint23(app, ctx) {
     return crypto.createHash('sha256').update(normalizeRecoveryCode(code)).digest('hex');
   }
 
+  /**
+   * Password + second factor for sensitive changes. The second factor may be a
+   * TOTP code or an unused recovery code (body.recoveryCode, or a VX-… value in
+   * body.code/body.totp). Every caller wipes or replaces secrets.recoveryCodes
+   * through mutateSecrets(snapshot), so a recovery code accepted here is spent
+   * by that same write and cannot be replayed. New callers must do the same.
+   */
   async function verifyStepUpMfa(req, secrets, body) {
     const ip = getClientIp(req);
+    let deviceId = null;
+    try {
+      deviceId = trustedDevice ? trustedDevice.read(req) : null;
+    } catch {
+      deviceId = null;
+    }
+    const rateOpts = deviceId ? { deviceId } : {};
     const rate =
-      typeof checkLoginRate === 'function' ? checkLoginRate(ip) : { ok: true };
+      typeof checkLoginRate === 'function' ? checkLoginRate(ip, rateOpts) : { ok: true };
     if (!rate.ok) {
       const err = new Error(rate.error || 'Terlalu banyak percobaan');
       err.statusCode = 429;
@@ -836,14 +862,14 @@ function mountSprint23(app, ctx) {
       throw err;
     }
     if (password.length > 200) {
-      if (typeof recordLoginFail === 'function') recordLoginFail(ip);
+      if (typeof recordLoginFail === 'function') recordLoginFail(ip, rateOpts);
       const err = new Error('Password terlalu panjang');
       err.statusCode = 400;
       throw err;
     }
-    const passwordOk = await bcrypt.compare(password, secrets.passwordHash || '');
+    const passwordOk = await verifyVaultPassword(password, secrets);
     if (!passwordOk) {
-      if (typeof recordLoginFail === 'function') recordLoginFail(ip);
+      if (typeof recordLoginFail === 'function') recordLoginFail(ip, rateOpts);
       const err = new Error('Password salah');
       err.statusCode = 401;
       throw err;
@@ -860,29 +886,49 @@ function mountSprint23(app, ctx) {
         throw err;
       }
       const code = String((body && (body.code || body.totp)) || '').trim();
-      if (!code) {
+      const recoveryRaw =
+        String((body && body.recoveryCode) || '').trim() || (normalizeRecoveryCode(code) ? code : '');
+      if (!code && !recoveryRaw) {
         const err = new Error('Kode 2FA wajib');
         err.statusCode = 401;
         err.needTotp = true;
         throw err;
       }
+      if (recoveryRaw) {
+        // Lost authenticator: an unused recovery code stands in for TOTP.
+        const hash = normalizeRecoveryCode(recoveryRaw) ? recoveryHash(recoveryRaw) : '';
+        const codes = Array.isArray(secrets.recoveryCodes) ? secrets.recoveryCodes : [];
+        const match = hash && codes.some((entry) => entry && !entry.usedAt && entry.hash === hash);
+        if (!match) {
+          if (typeof recordLoginFail === 'function') recordLoginFail(ip, rateOpts);
+          if (typeof recordTotpFail === 'function') recordTotpFail(ip);
+          audit(ip, 'stepup_recovery_fail', '');
+          const err = new Error('Recovery code salah atau sudah dipakai');
+          err.statusCode = 401;
+          err.needTotp = true;
+          throw err;
+        }
+        if (typeof clearLoginFails === 'function') clearLoginFails(ip, rateOpts);
+        if (typeof clearTotpFails === 'function') clearTotpFails(ip);
+        return { kind: 'recovery' };
+      }
       const totpOk = verifyAndConsumeTotp
         ? verifyAndConsumeTotp(db, secrets.totpSecret, code, { window: 1 })
         : verifyTotp(secrets.totpSecret, code, { window: 1 });
       if (!totpOk) {
-        if (typeof recordLoginFail === 'function') recordLoginFail(ip);
+        if (typeof recordLoginFail === 'function') recordLoginFail(ip, rateOpts);
         if (typeof recordTotpFail === 'function') recordTotpFail(ip);
         const err = new Error('Kode 2FA salah atau sudah dipakai');
         err.statusCode = 401;
         err.needTotp = true;
         throw err;
       }
-      if (typeof clearLoginFails === 'function') clearLoginFails(ip);
+      if (typeof clearLoginFails === 'function') clearLoginFails(ip, rateOpts);
       if (typeof clearTotpFails === 'function') clearTotpFails(ip);
       return { kind: 'totp' };
     }
 
-    if (typeof clearLoginFails === 'function') clearLoginFails(ip);
+    if (typeof clearLoginFails === 'function') clearLoginFails(ip, rateOpts);
     return { kind: 'password' };
   }
 
@@ -921,7 +967,7 @@ function mountSprint23(app, ctx) {
       plainCodes.push(generateRecoveryCode());
     }
     try {
-      await mutateSecrets((current) => {
+      await mutateSecrets(snapshot, (current) => {
         const next = { ...current };
         next.recoveryCodes = plainCodes.map((code) => ({
           hash: recoveryHash(code),
@@ -998,7 +1044,7 @@ function mountSprint23(app, ctx) {
       });
     }
     try {
-      await mutateSecrets((current) => {
+      await mutateSecrets(snapshot, (current) => {
         let next = passkey.stripPasskeyFields(current);
         next = passkey.clearLegacyTotpFields(next);
         delete next.recoveryCodes;
@@ -1036,7 +1082,7 @@ function mountSprint23(app, ctx) {
     if (!rate.ok) {
       return res.status(429).json({ error: rate.error || 'Terlalu banyak percobaan' });
     }
-    const passwordOk = await bcrypt.compare(password, s.passwordHash || '');
+    const passwordOk = await verifyVaultPassword(password, s);
     if (!passwordOk) {
       if (typeof recordLoginFail === 'function') recordLoginFail(ip);
       return res.status(401).json({ error: 'Password salah' });
@@ -1045,15 +1091,16 @@ function mountSprint23(app, ctx) {
 
     const secret = generateSecret(20);
     try {
-      await mutateSecrets((current) => ({
+      await mutateSecrets(s, (current) => ({
         ...current,
         totpPendingSecret: secret,
         totpPendingAt: new Date().toISOString(),
       }));
     } catch (err) {
+      if (err.statusCode === 409) throw err;
       return res.status(500).json({ error: 'Gagal menyimpan secret 2FA' });
     }
-    const url = otpauthUrl({ secret, issuer: 'VRAXTAL VAULT', account: 'owner' });
+    const url = otpauthUrl({ secret, issuer: 'VRAXTAL VAULT', account: username });
     // No qrcode dep — client shows secret for manual entry; otpauthUrl for apps that accept it
     audit(ip, '2fa_setup', 'pending');
     res.setHeader('Cache-Control', 'private, no-store');
@@ -1089,7 +1136,7 @@ function mountSprint23(app, ctx) {
     }
     if (typeof clearTotpFails === 'function') clearTotpFails(ip);
     try {
-      await mutateSecrets((current) => {
+      await mutateSecrets(s, (current) => {
         const next = {
           ...current,
           totpSecret: secret,
@@ -1100,7 +1147,8 @@ function mountSprint23(app, ctx) {
         delete next.totpPendingAt;
         return next;
       });
-    } catch {
+    } catch (err) {
+      if (err.statusCode === 409) throw err;
       return res.status(500).json({ error: 'Gagal mengaktifkan 2FA' });
     }
     audit(ip, '2fa_enable', 'ok');
@@ -1127,7 +1175,7 @@ function mountSprint23(app, ctx) {
       });
     }
     try {
-      await mutateSecrets((current) => {
+      await mutateSecrets(snapshot, (current) => {
         let next = passkey.stripPasskeyFields(current);
         next = passkey.clearLegacyTotpFields(next);
         delete next.recoveryCodes;
@@ -1174,135 +1222,20 @@ function mountSprint23(app, ctx) {
     res.json({ items: rows, total, limit, offset });
   });
 
-  // -- 1. Encrypted Temporary Share Links -----------------------
+  // Retain legacy rows for revocation and incident review.
+  const shareUnavailable = (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(410).json({ error: 'Berbagi file sedang dinonaktifkan.' });
+  };
 
-  app.post('/api/files/:id/share', requireAuth, csrfProtect, ah(async (req, res) => {
-    const fileId = req.params.id;
-    const row = activeFile(fileId);
-    if (!row) return res.status(404).json({ error: 'File tidak ditemukan' });
-    if (!fileCrypto.hasFileKey()) return res.status(503).json({ error: 'Vault tertutup' });
-
-    const { expiresHours, maxDownloads, password } = req.body || {};
-    const hours = Math.max(1, Math.min(720, parseInt(expiresHours, 10) || 24)); // 1 hour to 30 days
-    const maxDl = Math.max(0, parseInt(maxDownloads, 10) || 0);
-    const expiresAt = Date.now() + hours * 60 * 60 * 1000;
-    const token = uuidv4().replace(/-/g, '');
-    const shareId = uuidv4();
-
-    // Create an ephemeral share key derived from token & optional password
-    const fileKeyCopy = fileCrypto.getFileKeyCopy();
-    if (!fileKeyCopy) return res.status(503).json({ error: 'Gagal membaca kunci file' });
-
-    const shareSecret = password ? `${token}:${password}` : token;
-    const shareKey = crypto.createHash('sha256').update(shareSecret).digest();
-    const iv = crypto.randomBytes(12);
-    const cipher = crypto.createCipheriv('aes-256-gcm', shareKey, iv);
-    const encKey = Buffer.concat([cipher.update(fileKeyCopy), cipher.final(), cipher.getAuthTag(), iv]);
-    fileKeyCopy.fill(0); // Wipe memory copy
-
-    let passwordHash = null;
-    if (password && typeof password === 'string' && password.trim()) {
-      passwordHash = await bcrypt.hash(password.trim(), 10);
-    }
-
-    db.prepare(`
-      INSERT INTO share_links (id, file_id, token, encrypted_key, password_hash, expires_at, max_downloads, downloads_count, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
-    `).run(shareId, fileId, token, encKey.toString('hex'), passwordHash, expiresAt, maxDl, Date.now());
-
-    audit(getClientIp(req), 'create_share_link', `file: ${fileId}, token: ${token}`);
-    res.json({ ok: true, token, shareUrl: `${prefix}/share/${token}`, expiresAt });
-  }));
-
-  app.get('/api/share/:token/info', ah(async (req, res) => {
-    const token = String(req.params.token || '').trim();
-    const link = db.prepare('SELECT * FROM share_links WHERE token = ?').get(token);
-    if (!link) return res.status(404).json({ error: 'Link berbagi tidak ditemukan atau sudah dicabut' });
-
-    if (link.expires_at && Date.now() > link.expires_at) {
-      return res.status(410).json({ error: 'Link berbagi sudah kedaluwarsa' });
-    }
-    if (link.max_downloads > 0 && link.downloads_count >= link.max_downloads) {
-      return res.status(410).json({ error: 'Batas unduhan link telah tercapai' });
-    }
-
-    const row = activeFile(link.file_id);
-    if (!row) return res.status(440).json({ error: 'File yang dibagikan sudah tidak tersedia' });
-
-    res.json({
-      ok: true,
-      valid: true,
-      originalName: row.original_name,
-      size: row.size,
-      mimeType: row.mime_type,
-      hasPassword: Boolean(link.password_hash),
-      expiresAt: link.expires_at,
-    });
-  }));
-
-  app.post('/api/share/:token/download', ah(async (req, res) => {
-    const token = String(req.params.token || '').trim();
-    const { password } = req.body || {};
-    const link = db.prepare('SELECT * FROM share_links WHERE token = ?').get(token);
-    if (!link) return res.status(404).json({ error: 'Link tidak ditemukan' });
-
-    if (link.expires_at && Date.now() > link.expires_at) {
-      return res.status(410).json({ error: 'Link kedaluwarsa' });
-    }
-    if (link.max_downloads > 0 && link.downloads_count >= link.max_downloads) {
-      return res.status(410).json({ error: 'Batas unduhan tercapai' });
-    }
-
-    if (link.password_hash) {
-      if (!password || typeof password !== 'string') {
-        return res.status(401).json({ error: 'Password link diperlukan' });
-      }
-      const match = await bcrypt.compare(password, link.password_hash);
-      if (!match) return res.status(401).json({ error: 'Password link salah' });
-    }
-
-    const row = activeFile(link.file_id);
-    if (!row) return res.status(404).json({ error: 'File tidak ditemukan' });
-
-    // Decrypt the file key for this share session
-    const encBuf = Buffer.from(link.encrypted_key, 'hex');
-    if (encBuf.length < 32 + 16 + 12) {
-      return res.status(500).json({ error: 'Payload kunci share corrupt' });
-    }
-    const ciphertext = encBuf.subarray(0, 32);
-    const tag = encBuf.subarray(32, 48);
-    const iv = encBuf.subarray(48, 60);
-
-    const shareSecret = link.password_hash ? `${token}:${password}` : token;
-    const shareKey = crypto.createHash('sha256').update(shareSecret).digest();
-    let unwrapFileKey;
-    try {
-      const decipher = crypto.createDecipheriv('aes-256-gcm', shareKey, iv);
-      decipher.setAuthTag(tag);
-      unwrapFileKey = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-    } catch {
-      return res.status(401).json({ error: 'Gagal mendeskripsi kunci (password salah)' });
-    }
-
-    // Increment download counter
-    db.prepare('UPDATE share_links SET downloads_count = downloads_count + 1 WHERE id = ?').run(link.id);
-
-    // Stream decrypted file payload to recipient
-    const realFilePath = vaultFilePath(row.stored_filename);
-    res.setHeader('Content-Type', row.mime_type || 'application/octet-stream');
-    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(row.original_name)}"`);
-    res.setHeader('Content-Length', row.size);
-
-    const stream = fileCrypto.createDecryptedReadStream(realFilePath, 0, row.size - 1, unwrapFileKey);
-    stream.on('end', () => { unwrapFileKey.fill(0); });
-    stream.on('error', () => { unwrapFileKey.fill(0); });
-    stream.pipe(res);
-  }));
+  app.post('/api/files/:id/share', requireAuth, csrfProtect, shareUnavailable);
+  app.get('/api/share/:token/info', shareUnavailable);
+  app.post('/api/share/:token/download', shareUnavailable);
 
   app.delete('/api/share/:id', requireAuth, csrfProtect, (req, res) => {
     const id = req.params.id;
     const r = db.prepare('DELETE FROM share_links WHERE id = ? OR token = ?').run(id, id);
-    audit(getClientIp(req), 'revoke_share_link', id);
+    audit(getClientIp(req), 'revoke_share_link', 'revoked=' + r.changes);
     res.json({ ok: true, deleted: r.changes });
   });
 
@@ -1326,96 +1259,114 @@ function mountSprint23(app, ctx) {
       return res.status(404).json({ error: 'File atau versi tidak ditemukan' });
     }
 
-    // Swap active stored_filename and size with target version
+    const target = vaultFilePath(versionRow.stored_filename);
+    try {
+      if (!target || fileCrypto.getPlainSize(target, versionRow.seal_version) !== versionRow.size) {
+        throw new Error('Stored version size does not match');
+      }
+    } catch {
+      return res.status(409).json({ error: 'File versi ini tidak utuh atau hilang' });
+    }
+    // Retain the current payload as a version before pointing the file at the restored one.
     const maxVer = db.prepare('SELECT MAX(version_num) AS m FROM file_versions WHERE file_id = ?').get(fileId).m || 0;
     const newVerNum = maxVer + 1;
 
     db.transaction(() => {
       db.prepare(`
-        INSERT INTO file_versions (id, file_id, version_num, stored_filename, size, content_hash, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-      `).run(uuidv4(), fileId, newVerNum, active.stored_filename, active.size, active.content_hash, Date.now());
+        INSERT INTO file_versions (id, file_id, version_num, stored_filename, size, content_hash, created_at, seal_version)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(uuidv4(), fileId, newVerNum, active.filename, active.size, active.content_hash, Date.now(), active.seal_version);
 
       db.prepare(`
-        UPDATE files SET stored_filename = ?, size = ?, content_hash = ? WHERE id = ?
-      `).run(versionRow.stored_filename, versionRow.size, versionRow.content_hash, fileId);
+        UPDATE files SET filename = ?, size = ?, content_hash = ?, seal_version = ? WHERE id = ?
+      `).run(versionRow.stored_filename, versionRow.size, versionRow.content_hash, versionRow.seal_version, fileId);
 
       db.prepare('DELETE FROM file_versions WHERE id = ?').run(versionId);
     })();
 
+    for (const derivative of [thumbPathFor(fileId), previewPathFor(fileId)]) {
+      if (derivative) unlinkOrQueue(derivative);
+    }
+    invalidateStorageCaches();
     audit(getClientIp(req), 'restore_file_version', `file: ${fileId}, ver: ${versionRow.version_num}`);
     res.json({ ok: true });
   });
 
   // -- 3. Standalone Encrypted Secure Notes ---------------------
 
-  app.post('/api/notes', requireAuth, csrfProtect, ah(async (req, res) => {
+  async function saveNote(req, res, existing) {
     const { title, content } = req.body || {};
-    if (!title || typeof title !== 'string' || !title.trim()) {
+    if ((title !== undefined && typeof title !== 'string') || (!existing && !title?.trim())) {
       return res.status(400).json({ error: 'Judul catatan wajib diisi' });
     }
-    if (!fileCrypto.hasFileKey()) return res.status(503).json({ error: 'Vault tertutup' });
+    if (typeof content !== 'string' || Buffer.byteLength(content, 'utf8') > MAX_NOTE_BYTES) {
+      return res.status(400).json({ error: 'Isi catatan harus berupa teks, maksimal 64 KiB' });
+    }
+    const titleToSave = title?.trim() ? sanitizeOriginalName(title) : existing.original_name;
+    const noteId = existing?.id || uuidv4();
+    const filename = `${uuidv4()}.vxt`;
+    const target = vaultFilePath(filename);
+    const bytes = Buffer.from(content, 'utf8');
+    const oldPath = existing ? vaultFilePath(existing.filename) : null;
+    const quotaDelta = bytes.length - (existing?.size || 0);
+    requireQuota(quotaDelta, existing ? 0 : 1);
+    try {
+      await fileCrypto.encryptFile(bytes, target);
+      requireQuota(quotaDelta, existing ? 0 : 1);
+      const hash = crypto.createHash('sha256').update(bytes).digest('hex');
+      if (existing) {
+        const updated = db.transaction(() => {
+          const row = db.prepare(`UPDATE files SET filename = ?, original_name = ?, size = ?, content_hash = ?, seal_version = ?
+                                  WHERE id = ? AND deleted_at IS NULL AND filename = ?`)
+            .run(filename, titleToSave, bytes.length, hash, fileCrypto.VERSION, noteId, existing.filename);
+          if (row.changes && oldPath && !cleanupStillReferenced(oldPath)) queueCleanup.run(oldPath, Date.now());
+          return row.changes;
+        })();
+        if (!updated) {
+          unlinkOrQueue(target);
+          return res.status(409).json({ error: 'Catatan sudah berubah. Muat ulang sebelum menyimpan.' });
+        }
+      } else {
+        db.prepare(`INSERT INTO files (id, original_name, filename, size, mime_type, kind, content_hash, seal_version)
+                    VALUES (?, ?, ?, ?, 'text/plain', 'note', ?, ?)`)
+          .run(noteId, titleToSave, filename, bytes.length, hash, fileCrypto.VERSION);
+      }
+    } catch (err) {
+      unlinkOrQueue(target);
+      throw err;
+    } finally {
+      bytes.fill(0);
+    }
+    if (oldPath && !cleanupStillReferenced(oldPath)) unlinkOrQueue(oldPath);
+    const saved = activeFile(noteId);
+    let tags = [];
+    try { tags = JSON.parse(saved.tags_json || '[]'); } catch { /* legacy metadata */ }
+    syncFts(noteId, titleToSave, saved.notes || '', tags);
+    invalidateStorageCaches();
+    audit(getClientIp(req), existing ? 'update_note' : 'create_note', titleToSave, noteId);
+    return res.json({ ok: true, id: noteId, title: titleToSave });
+  }
 
-    const noteTitle = title.trim();
-    const noteText = String(content || '');
-    const textBuf = Buffer.from(noteText, 'utf8');
+  app.post('/api/notes', requireAuth, csrfProtect, ah((req, res) => saveNote(req, res)));
 
-    const noteId = uuidv4();
-    const storedFilename = `${noteId}.vxt`;
-    const targetPath = vaultFilePath(storedFilename);
+  app.get('/api/notes/:id', requireAuth, (req, res) => {
+    const row = activeFile(req.params.id);
+    if (row?.kind !== 'note') return res.status(404).json({ error: 'Catatan tidak ditemukan' });
+    const target = vaultFilePath(row.filename);
+    const size = fileCrypto.getPlainSize(target, row.seal_version);
+    if (size > MAX_NOTE_BYTES || size !== row.size) {
+      return res.status(409).json({ error: 'File catatan tidak utuh' });
+    }
+    const bytes = fileCrypto.decryptRange(target, 0, size - 1);
+    const content = bytes.toString('utf8');
+    bytes.fill(0);
+    return res.json({ ok: true, id: row.id, title: row.original_name, content, createdAt: row.created_at });
+  });
 
-    await fileCrypto.encryptBufferToFile(textBuf, targetPath);
-    const hash = crypto.createHash('sha256').update(textBuf).digest('hex');
-
-    db.prepare(`
-      INSERT INTO files (id, original_name, stored_filename, size, mime_type, kind, content_hash, tags_json, created_at)
-      VALUES (?, ?, ?, ?, 'text/plain', 'note', ?, '[]', datetime('now'))
-    `).run(noteId, noteTitle, storedFilename, textBuf.length, hash);
-
-    audit(getClientIp(req), 'create_note', noteTitle);
-    res.json({ ok: true, id: noteId, title: noteTitle });
-  }));
-
-  app.get('/api/notes/:id', requireAuth, ah(async (req, res) => {
-    const id = req.params.id;
-    const row = activeFile(id);
-    if (!row || row.kind !== 'note') return res.status(404).json({ error: 'Catatan tidak ditemukan' });
-    if (!fileCrypto.hasFileKey()) return res.status(503).json({ error: 'Vault tertutup' });
-
-    const targetPath = vaultFilePath(row.stored_filename);
-    const decBuf = await fileCrypto.decryptFileToBuffer(targetPath);
-    const content = decBuf.toString('utf8');
-
-    res.json({
-      ok: true,
-      id: row.id,
-      title: row.original_name,
-      content,
-      createdAt: row.created_at,
-    });
-  }));
-
-  app.put('/api/notes/:id', requireAuth, csrfProtect, ah(async (req, res) => {
-    const id = req.params.id;
-    const { title, content } = req.body || {};
-    const row = activeFile(id);
-    if (!row || row.kind !== 'note') return res.status(404).json({ error: 'Catatan tidak ditemukan' });
-    if (!fileCrypto.hasFileKey()) return res.status(503).json({ error: 'Vault tertutup' });
-
-    const noteTitle = title && typeof title === 'string' && title.trim() ? title.trim() : row.original_name;
-    const noteText = String(content || '');
-    const textBuf = Buffer.from(noteText, 'utf8');
-
-    const targetPath = vaultFilePath(row.stored_filename);
-    await fileCrypto.encryptBufferToFile(textBuf, targetPath);
-    const hash = crypto.createHash('sha256').update(textBuf).digest('hex');
-
-    db.prepare(`
-      UPDATE files SET original_name = ?, size = ?, content_hash = ? WHERE id = ?
-    `).run(noteTitle, textBuf.length, hash, id);
-
-    audit(getClientIp(req), 'update_note', noteTitle);
-    res.json({ ok: true, id, title: noteTitle });
+  app.put('/api/notes/:id', requireAuth, csrfProtect, ah((req, res) => {
+    const row = activeFile(req.params.id);
+    if (row?.kind !== 'note') return res.status(404).json({ error: 'Catatan tidak ditemukan' });
+    return saveNote(req, res, row);
   }));
 
   // -- 4. Storage Deduplication Analyzer -----------------------

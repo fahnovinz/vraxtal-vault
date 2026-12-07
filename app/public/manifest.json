@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "VRAXTAL VAULT",
-  "short_name": "VAULT",
-  "description": "Personal encrypted file vault — documents, photos, and video.",
+  "name": "VRAXTAL Vault",
+  "short_name": "VRAXTAL Vault",
+  "description": "Penyimpanan pribadi untuk dokumen, foto, dan video.",
   "lang": "id",
   "dir": "ltr",
   "start_url": "/?source=pwa",
@@ -10,8 +10,8 @@
   "display": "standalone",
   "display_override": ["standalone", "minimal-ui"],
   "orientation": "portrait",
-  "background_color": "#0e0f11",
-  "theme_color": "#0e0f11",
+  "background_color": "#f6f6f4",
+  "theme_color": "#f6f6f4",
   "categories": ["utilities", "productivity", "security"],
   "prefer_related_applications": false,
   "handle_links": "preferred",
@@ -20,25 +20,25 @@
   },
   "icons": [
     {
-      "src": "/branding/app-icon-192.png?v=136",
+      "src": "/branding/app-icon-192.png?v=143",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/branding/app-icon-512.png?v=136",
+      "src": "/branding/app-icon-512.png?v=143",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/branding/app-icon-192-maskable.png?v=136",
+      "src": "/branding/app-icon-192-maskable.png?v=143",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "maskable"
     },
     {
-      "src": "/branding/app-icon-512-maskable.png?v=136",
+      "src": "/branding/app-icon-512-maskable.png?v=143",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
@@ -46,13 +46,13 @@
   ],
   "shortcuts": [
     {
-      "name": "Open vault",
+      "name": "Buka VRAXTAL Vault",
       "short_name": "Vault",
-      "description": "Open the secure vault",
+      "description": "Buka penyimpanan pribadi",
       "url": "/?source=pwa-shortcut",
       "icons": [
         {
-          "src": "/branding/app-icon-192.png?v=136",
+          "src": "/branding/app-icon-192.png?v=143",
           "sizes": "192x192",
           "type": "image/png"
         }

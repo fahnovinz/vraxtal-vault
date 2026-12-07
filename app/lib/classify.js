@@ -55,6 +55,24 @@ const DOC_EXT = new Set([
   '.zip', '.rar', '.7z',
 ]);
 
+const ZIP_MIME = new Map([
+  ['.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+  ['.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+  ['.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+  ['.odt', 'application/vnd.oasis.opendocument.text'],
+  ['.ods', 'application/vnd.oasis.opendocument.spreadsheet'],
+  ['.odp', 'application/vnd.oasis.opendocument.presentation'],
+  ['.zip', 'application/zip'],
+]);
+
+const TEXT_MIME = new Map([
+  ['.txt', 'text/plain'],
+  ['.md', 'text/markdown'],
+  ['.csv', 'text/csv'],
+  ['.json', 'application/json'],
+  ['.rtf', 'application/rtf'],
+]);
+
 const PHOTO_EXT = new Set([
   '.jpg', '.jpeg', '.png', '.webp', '.gif', '.heic', '.heif', '.avif', '.bmp',
 ]);
@@ -201,22 +219,15 @@ function sniffFileMagic(filePath, claimedMime, originalName) {
       detectedKind = 'video';
       if (isWebm) detectedMime = 'video/webm';
       else if (isAvi) detectedMime = 'video/x-msvideo';
-      else detectedMime = claimedMime && claimedMime.startsWith('video/') ? claimedMime : 'video/mp4';
+      else detectedMime = VIDEO_TYPES.has(claimedMime) ? claimedMime : 'video/mp4';
     } else if (isZip) {
-      const officeExt = new Set([
-        '.docx', '.xlsx', '.pptx', '.odt', '.ods', '.odp', '.zip',
-      ]);
-      if (officeExt.has(ext) || claimedKind === 'document') {
+      if (ZIP_MIME.has(ext) || claimedKind === 'document') {
         detectedKind = 'document';
-        detectedMime = claimedMime || 'application/zip';
+        detectedMime = ZIP_MIME.get(ext) || 'application/zip';
       }
     } else if (
       claimedKind === 'document' &&
-      (ext === '.txt' ||
-        ext === '.md' ||
-        ext === '.csv' ||
-        ext === '.json' ||
-        ext === '.rtf' ||
+      (TEXT_MIME.has(ext) ||
         (claimedMime &&
           (claimedMime.startsWith('text/') ||
             claimedMime === 'application/json' ||
@@ -228,7 +239,7 @@ function sniffFileMagic(filePath, claimedMime, originalName) {
       }
       if (binary === 0) {
         detectedKind = 'document';
-        detectedMime = claimedMime || 'text/plain';
+        detectedMime = TEXT_MIME.get(ext) || 'text/plain';
       }
     }
 
