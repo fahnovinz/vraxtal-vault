@@ -1,0 +1,38 @@
+.vault-redesign {
+  min-height: 100dvh;
+  background: var(--bg);
+  color: var(--text);
+  font: 500 var(--size-base)/1.5 var(--font);
+}
+.vault-redesign :is(h1,h2,h3) { color: var(--text); font-family: var(--font-display); line-height: 1.2; }
+.vault-redesign :is(button,summary,select,input,textarea) { font-family: var(--font); }
+.vault-redesign :is(input:not([type="checkbox"]),select,textarea) { font-size: var(--size-input); }
+.vault-redesign :is(button,summary,a,input,select,textarea):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.vault-redesign :is(button,summary,a) svg { flex-shrink: 0; vertical-align: middle; }
+.vault-redesign [hidden] { display: none !important; }
+.vault-redesign button:disabled { cursor: not-allowed; }
+.vault-redesign .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.vault-redesign kbd { font: 400 var(--size-xs)/1.3 var(--font-mono); }
+.vault-redesign :is(.file-date,.file-size,.storage-track,.up-pct,.lightbox-pos) { font-variant-numeric: tabular-nums; }
+.vault-redesign :is(.modal,.drive-dialog,.viewer-details,.code-panel) { color: var(--text); background: var(--surface); border-color: var(--border); }
+.vault-redesign :is(.field input,.field textarea,#renameInput,#bulkTagInput) {
+  width: 100%; padding: 10px 12px; min-height: 44px; border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm); background: var(--surface); color: var(--text);
+}
+.vault-redesign :is(.btn-primary,.btn-auth,.code-btn.primary,.new-menu > summary) {
+  background: var(--gold); color: var(--gold-ink); font-weight: 800; font-family: var(--font);
+  border: 1px solid transparent; border-radius: var(--radius-sm); box-shadow: none; text-transform: none; letter-spacing: 0;
+}
+.vault-redesign :is(.btn-primary,.btn-auth,.code-btn.primary,.new-menu > summary):hover:not(:disabled) { background: var(--gold-hover); color: var(--gold-ink); }
+.vault-redesign :is(.btn-secondary,.btn-ghost,.btn-danger,.code-btn.ghost) { border-radius: var(--radius-sm); text-transform: none; font-family: var(--font); letter-spacing: 0; font-weight: 700; }
+.vault-redesign .btn-danger { background: var(--danger-soft); color: var(--danger); border: 1px solid var(--danger); }
+.vault-redesign :is(.btn-danger,.btn-secondary,.btn-ghost,.btn-primary,.code-btn) { min-height: 44px; }
+.vault-redesign :is(.btn-secondary,.btn-ghost) { color: var(--text-soft); background: var(--surface); border: 1px solid var(--border); }
+.vault-redesign :is(.error-msg,.code-err,.status.error) { color: var(--danger); }
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .vault-redesign *, .vault-redesign *::before, .vault-redesign *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+}

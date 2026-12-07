@@ -4,34 +4,39 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="screen-orientation" content="portrait" />
-  <meta name="theme-color" content="#0a0e1a" />
-  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#f6f6f4" />
+  <meta name="color-scheme" content="light dark" />
   <meta name="robots" content="noindex, nofollow" />
-  <meta name="description" content="VRAXTAL VAULT" />
+  <meta name="description" content="VRAXTAL Vault" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="VAULT" />
-  <meta name="application-name" content="VAULT" />
+  <meta name="apple-mobile-web-app-title" content="VRAXTAL Vault" />
+  <meta name="application-name" content="VRAXTAL Vault" />
   <meta name="format-detection" content="telephone=no" />
-  <meta property="og:title" content="VRAXTAL VAULT" />
-  <meta property="og:image" content="/branding/og-image.png?v=135" />
-  <title>VRAXTAL VAULT</title>
-  <link rel="icon" type="image/png" sizes="32x32" href="/branding/favicon-32.png?v=135" />
-  <link rel="icon" type="image/png" sizes="16x16" href="/branding/favicon-16.png?v=135" />
-  <link rel="apple-touch-icon" sizes="180x180" href="/branding/apple-touch-icon.png?v=135" />
+  <meta property="og:title" content="VRAXTAL Vault" />
+  <meta property="og:image" content="/branding/og-image.png?v=149" />
+  <title>VRAXTAL Vault</title>
+  <link rel="icon" type="image/svg+xml" href="/branding/favicon.svg?v=149" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/branding/favicon-32.png?v=149" />
+  <link rel="icon" type="image/png" sizes="16x16" href="/branding/favicon-16.png?v=149" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/branding/apple-touch-icon.png?v=149" />
   <link rel="manifest" href="/manifest.json" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/css/style.css?v=135" />
-  <link rel="stylesheet" href="/css/material.css?v=135" />
+  <link rel="stylesheet" href="/css/style.css?v=149" />
+  <link rel="stylesheet" href="/css/material.css?v=149" />
+  <link rel="stylesheet" href="/css/appearance.css?v=149" />
+  <link rel="preload" href="/fonts/plus-jakarta-sans.woff2?v=149" as="font" type="font/woff2" crossorigin />
+  <link rel="stylesheet" href="/css/tokens.css?v=149" />
+  <link rel="stylesheet" href="/css/base.css?v=149" />
+  <link rel="stylesheet" href="/css/layout.css?v=149" />
+  <link rel="stylesheet" href="/css/components.css?v=149" />
+  <script src="/js/appearance.js?v=149"></script>
 </head>
-<body class="vault-page material-app-v2">
+<body class="vault-page material-app-v2 vault-redesign">
   <!-- Phone landscape lock gate -->
-  <div class="portrait-lock-gate" id="portraitLockGate" hidden aria-hidden="true" role="dialog" aria-label="Portrait only">
+  <div class="portrait-lock-gate" id="portraitLockGate" hidden aria-hidden="true" role="dialog" aria-modal="true" aria-label="Portrait only">
     <div class="portrait-lock-inner">
-      <div class="portrait-lock-icon" aria-hidden="true">ðŸ“±</div>
+      <div class="portrait-lock-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#smartphone"></use></svg></div>
       <p class="portrait-lock-title">PORTRAIT ONLY</p>
       <p class="portrait-lock-hint">Putar HP ke mode tegak (portrait)</p>
     </div>
@@ -39,193 +44,77 @@
 
   <!-- Mobile drawer backdrop -->
   <div class="sidebar-backdrop" id="sidebarBackdrop" hidden aria-hidden="true"></div>
-
-  <!-- Sidebar: tools + stats + settings (kind filter is in toolbar) -->
-  <aside class="sidebar" id="sidebar" aria-label="Vault tools">
+  <aside class="sidebar" id="sidebar" aria-label="Navigasi Vault">
     <div class="sidebar-head">
-      <div class="sidebar-brand">
-        <div class="logo-mark has-image" aria-hidden="true">
-          <picture>
-            <source
-              type="image/webp"
-              srcset="/branding/logo-64.webp?v=135 64w, /branding/logo-128.webp?v=135 128w, /branding/logo-256.webp?v=135 256w"
-              sizes="32px"
-            />
-            <img
-              src="/branding/logo-128.png?v=135"
-              srcset="/branding/logo-64.png?v=135 64w, /branding/logo-128.png?v=135 128w, /branding/logo-256.png?v=135 256w"
-              sizes="32px"
-              width="32"
-              height="32"
-              alt=""
-              decoding="async"
-            />
-          </picture>
-        </div>
-        <div class="sidebar-brand-text">
-          <div class="sidebar-title grad-text">VRAXTAL VAULT</div>
-          <span id="metaCount" class="meta-count">-</span>
-        </div>
-      </div>
-      <button type="button" class="sidebar-close" id="sidebarClose" aria-label="Close menu">&times;</button>
+      <a class="sidebar-brand" href="#workspaceTitle">
+        <img src="/branding/vault-mark.svg?v=149" alt="" width="39" height="39" />
+        <div class="sidebar-brand-text"><span class="sidebar-title">VRAXTAL Vault</span><span class="sidebar-caption">Penyimpanan pribadi</span></div>
+      </a>
+      <button type="button" class="sidebar-close" id="sidebarClose" aria-label="Tutup navigasi"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#x"></use></svg></button>
     </div>
-
-    <section class="sidebar-stats" id="sidebarStats" aria-label="Library counts">
-      <p class="sidebar-section-label">Library</p>
-      <div class="stats-grid" role="group" aria-label="Library counts by type">
-        <button type="button" class="stat-cell" data-kind="photo"><span class="stat-n" id="statPhotos">-</span><span class="stat-l">Photo</span></button>
-        <button type="button" class="stat-cell" data-kind="video"><span class="stat-n" id="statVideos">-</span><span class="stat-l">Video</span></button>
-        <button type="button" class="stat-cell" data-kind="document"><span class="stat-n" id="statDocs">-</span><span class="stat-l">Docs</span></button>
-        <button type="button" class="stat-cell" data-kind="trash"><span class="stat-n" id="statTrash">-</span><span class="stat-l">Trash</span></button>
+    <details id="newMenu" class="new-menu">
+      <summary class="btn-primary" title="Baru"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#plus"></use></svg><span>Baru</span></summary>
+      <div class="new-menu-items">
+        <button type="button" id="uploadBtn"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#upload"></use></svg><span>Unggah file</span></button>
+        <!-- TODO: aktifkan aksi folder setelah tersedia API hierarki folder. -->
+        <button type="button" disabled><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#folder"></use></svg><span>Folder baru</span></button>
+        <button type="button" disabled><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#upload"></use></svg><span>Unggah folder</span></button>
       </div>
-      <div class="stat-status" id="statStatus" title="Encryption &amp; session">
-        <span class="stat-dot" id="statEncDot" aria-hidden="true"></span>
-        <span id="statEncLabel">Encryption -</span>
-      </div>
-    </section>
-
-    <nav class="sidebar-tools" aria-label="Quick actions">
-      <p class="sidebar-section-label">Actions</p>
-      <div class="sidebar-tools-grid">
-        <button type="button" id="uploadBtnSidebar" class="btn-primary sidebar-tool-btn sidebar-upload">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-          <span>Upload</span>
-        </button>
-        <button type="button" id="refreshLibBtn" class="btn-ghost sidebar-tool-btn" title="Reload library">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.34 5.66"/><path d="M20 4v7h-7"/></svg>
-          <span>Refresh</span>
-        </button>
-        <button type="button" id="scrollTopBtn" class="btn-ghost sidebar-tool-btn" title="Scroll to top">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 5h14M12 19V8M7 13l5-5 5 5"/></svg>
-          <span>Top</span>
-        </button>
-        <button type="button" id="trashSidebarBtn" class="btn-ghost sidebar-tool-btn" data-kind="trash" title="Open trash (T)">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>
-          <span>Lihat Trash</span><span class="tool-badge" id="trashBadge" hidden>0</span>
-        </button>
-        <button type="button" id="emptyTrashSidebarBtn" class="btn-ghost sidebar-tool-btn sidebar-tool-danger" title="Empty trash permanently">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/><path d="M9 10l6 6M15 10l-6 6"/></svg>
-          <span>Kosongkan</span>
-        </button>
-      </div>
+    </details>
+    <nav class="drive-navigation" aria-label="Koleksi">
+      <button type="button" data-drive-nav="all" class="drive-nav-btn is-active" aria-current="page" title="Semua file" ><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#folder-open"></use></svg><span>Semua file</span></button>
+      <button type="button" data-drive-nav="recent" class="drive-nav-btn" title="Terbaru" ><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#clock"></use></svg><span>Terbaru</span></button>
+      <button type="button" data-drive-nav="favorites" class="drive-nav-btn" title="Favorit" ><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#star"></use></svg><span>Favorit</span></button>
+      <button type="button" data-drive-nav="tags" class="drive-nav-btn" title="Tag" ><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#tag"></use></svg><span>Tag</span></button>
+      <button type="button" data-drive-nav="trash" class="drive-nav-btn" title="Sampah" id="trashSidebarBtn"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#trash-2"></use></svg><span>Sampah</span><span id="trashBadge" class="tool-badge" hidden></span></button>
     </nav>
-
-    <section class="storage-bar sidebar-storage" id="storageBar" aria-label="Server storage">
-      <div class="storage-card-head">
-        <div>
-          <span class="storage-card-kicker">Server VPS</span>
-          <strong>Storage terenkripsi</strong>
-        </div>
-        <span class="encryption-pill"><span aria-hidden="true">&#128274;</span> AES-256</span>
-      </div>
-      <div class="storage-block" data-scope="device">
-        <div class="storage-block-label">Disk</div>
-        <div class="storage-block-value" id="storageText">Loading&hellip;</div>
-        <div class="storage-track" aria-hidden="true">
-          <div class="storage-fill" id="storageFill" style="width:0%"></div>
-        </div>
-        <span class="visually-hidden" id="storagePct">-</span>
-      </div>
-      <div class="storage-block" data-scope="vault">
-        <div class="storage-block-label">Vault</div>
-        <div class="storage-block-value" id="storageVault">-</div>
-        <div class="storage-track" aria-hidden="true">
-          <div class="storage-fill storage-fill-vault" id="storageFillVault" style="width:0%"></div>
-        </div>
-      </div>
-      <div id="storageSub" hidden></div>
-      <div id="storageFree" hidden></div>
-      <div id="storageAlert" class="storage-alert" hidden role="alert"></div>
-      <button type="button" class="storage-manage-btn" data-menu="server">
-        <span>Kelola server</span><span aria-hidden="true">&rsaquo;</span>
+    <div class="sidebar-extras">
+      <button type="button" data-drive-nav="account" class="drive-nav-btn" title="Pengaturan" aria-haspopup="dialog" aria-controls="settingsDialog"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#settings"></use></svg><span>Pengaturan</span></button>
+      <span id="metaCount" hidden></span>
+    </div>
+    <button type="button" class="workspace-storage" data-drive-nav="status" aria-haspopup="dialog" aria-controls="driveStatus">
+        <span class="workspace-storage-row">
+          <span class="storage-heading"><span class="drive-dot" id="driveDot" aria-hidden="true"></span><span id="storageLabel">Ruang tersedia</span></span>
+          <strong id="storageAvailable" aria-live="polite">Memuat&hellip;</strong>
+        </span>
+        <span class="storage-track" id="storageTrack" aria-hidden="true" hidden>
+          <span id="storageFill"></span>
+        </span>
       </button>
-    </section>
-
-    <nav class="sidebar-footer" aria-label="Security &amp; system">
-      <p class="sidebar-section-label">Security</p>
-      <div class="sidebar-footer-grid">
-        <div class="sidebar-link-group" role="group" aria-label="Security settings">
-          <button type="button" class="sidebar-link" data-menu="password">
-            <span class="sidebar-link-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 4l4 4M14 6l4 4"/></svg></span>
-            <span class="sidebar-link-label">Change key</span><span class="sidebar-link-arrow" aria-hidden="true">&rsaquo;</span>
-          </button>
-          <button type="button" class="sidebar-link" data-menu="2fa">
-            <span class="sidebar-link-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 4v5c0 5-3.4 8-8 9-4.6-1-8-4-8-9V7l8-4z"/><path d="M9 12l2 2 4-4"/></svg></span>
-            <span class="sidebar-link-label">Keamanan</span><span class="sidebar-link-arrow" aria-hidden="true">&rsaquo;</span>
-          </button>
-          <button type="button" class="sidebar-link" data-menu="audit">
-            <span class="sidebar-link-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 4h8M9 3h6v3H9zM6 5h12v16H6z"/><path d="M9 11h6M9 15h6"/></svg></span>
-            <span class="sidebar-link-label">Audit log</span><span class="sidebar-link-arrow" aria-hidden="true">&rsaquo;</span>
-          </button>
-          <button type="button" id="logoutAllBtn" class="sidebar-link sidebar-logout-all" title="Cabut sesi di perangkat/browser lain; perangkat ini tetap login">
-            <span class="sidebar-link-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 7V5a2 2 0 0 1 2-2h8v18h-8a2 2 0 0 1-2-2v-2"/><path d="M13 12H3M6 9l-3 3 3 3"/></svg></span>
-            <span class="sidebar-link-label">Logout others</span><span class="sidebar-link-arrow" aria-hidden="true">&rsaquo;</span>
-          </button>
-        </div>
-        <button type="button" id="logoutBtn" class="sidebar-link sidebar-logout">
-          <span class="sidebar-link-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 17l5-5-5-5M15 12H3M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/></svg></span>
-          <span class="sidebar-link-label">Logout</span><span class="sidebar-link-arrow" aria-hidden="true">&rsaquo;</span>
-        </button>
-      </div>
-    </nav>
   </aside>
 
   <div class="vault-shell">
     <header class="topbar">
       <div class="topbar-left">
-        <button type="button" class="icon-btn-bar" id="sidebarToggle" aria-label="Show sidebar" title="Show / hide sidebar" aria-controls="sidebar" aria-expanded="false">
-          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <path d="M4 7h16M4 12h16M4 17h16"/>
-          </svg>
-        </button>
+        <button type="button" class="icon-btn-bar" id="sidebarToggle" aria-label="Buka navigasi" title="Buka navigasi" aria-controls="sidebar" aria-expanded="false"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#panel-left"></use></svg></button>
+        <span class="mobile-page-title" id="mobilePageTitle" aria-hidden="true">Semua file</span>
       </div>
-      <div class="workspace-brand">
-        <img src="/branding/logo-128.webp?v=135" width="40" height="40" alt="" decoding="async" />
-        <span>VRAXTAL <strong>VAULT</strong></span>
+      <div class="search-row" id="searchRow">
+        <div class="search-wrap" role="search">
+          <svg class="search-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#search"></use></svg>
+          <input type="search" id="searchInput" placeholder="Cari di Vault" maxlength="160" autocomplete="off" enterkeyhint="search" aria-label="Cari file di Vault" />
+          <button type="button" class="search-clear" id="searchClear" hidden aria-label="Hapus pencarian"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#x"></use></svg></button>
+          <button type="button" class="search-shortcut" id="searchPaletteTrigger" aria-label="Buka palet pencarian" aria-keyshortcuts="Control+k Meta+k"><kbd>Ctrl K</kbd></button>
+        </div>
       </div>
       <div class="topbar-right">
-        <button type="button" id="uploadBtn" class="btn-primary topbar-upload" title="Unggah file" aria-label="Unggah file">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-          <span class="label">Unggah</span>
-        </button>
+        <label class="appearance-control" for="appearanceMode"><svg class="appearance-symbol" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#sun"></use></svg><span class="sr-only">Tema tampilan</span>
+          <select id="appearanceMode" data-theme-picker><option value="system">Sistem</option><option value="light">Terang</option><option value="dark">Gelap</option></select>
+          <svg class="appearance-chevron select-chevron" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#chevron-down"></use></svg>
+        </label>
+        <button type="button" class="icon-btn-bar mobile-search-button" id="mobileSearch" title="Cari file" aria-label="Cari file" aria-expanded="false" aria-controls="searchRow"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#search"></use></svg></button>
+        <button type="button" class="lock-button" id="lockVault" aria-label="Kunci Vault" title="Kunci Vault"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#lock"></use></svg><span>Kunci Vault</span></button>
+        <button type="button" class="account-button" data-drive-nav="account" aria-label="Pengaturan akun" title="Pengaturan akun" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#user-round"></use></svg></button>
       </div>
     </header>
-
     <section class="workspace-summary" aria-labelledby="workspaceTitle">
       <div class="workspace-intro">
-        <h1 id="workspaceTitle">Koleksi Vault</h1>
-        <p id="metaCountTop" class="workspace-count" aria-live="polite">Memuat koleksi&hellip;</p>
-      </div>
-      <div class="workspace-metrics">
-        <div class="workspace-metric">
-          <span>Ruang Vault</span>
-          <strong id="workspaceVaultUsed">&mdash;</strong>
-          <small id="workspaceDiskFree">Memeriksa disk&hellip;</small>
-        </div>
-        <button type="button" class="workspace-metric workspace-security" id="workspaceServerBtn" aria-haspopup="dialog">
-          <span>Server &amp; enkripsi</span>
-          <strong id="workspaceEncryption">Memeriksa&hellip;</strong>
-          <small id="workspaceEncryptionState">Status Vault</small>
-        </button>
+        <div class="breadcrumb"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#lock"></use></svg><span>Vault</span><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#chevron-right"></use></svg><span id="breadcrumbTitle">Semua file</span></div>
+        <h1 id="workspaceTitle" tabindex="-1">Semua file</h1>
+        <p id="metaCountTop" class="workspace-count" aria-live="polite">Memuat file…</p>
       </div>
     </section>
-
     <div class="workspace-controls">
-      <div class="search-row" id="searchRow">
-        <div class="search-wrap">
-          <svg class="search-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
-          <input
-            type="search"
-            id="searchInput"
-            placeholder="Cari nama, catatan, atau tag&hellip;"
-            maxlength="160"
-            autocomplete="off"
-            enterkeyhint="search"
-            aria-label="Cari file di Vault"
-          />
-          <button type="button" class="search-clear" id="searchClear" hidden aria-label="Hapus pencarian">&times;</button>
-        </div>
-      </div>
       <div class="toolbar">
         <div class="kind-filter" id="kindFilter" role="tablist" aria-label="Jenis file">
           <!-- Sliding active pill &mdash; follows finger during kind swipe -->
@@ -233,83 +122,105 @@
           <button type="button" class="kind-chip active" data-kind="all" role="tab" aria-selected="true">Semua</button>
           <button type="button" class="kind-chip" data-kind="photo" role="tab" aria-selected="false">Foto</button>
           <button type="button" class="kind-chip" data-kind="video" role="tab" aria-selected="false">Video</button>
-          <button type="button" class="kind-chip" data-kind="document" role="tab" aria-selected="false">Docs</button>
+           <button type="button" class="kind-chip" data-kind="document" role="tab" aria-selected="false">Dokumen</button>
         </div>
-        <div class="sort-dropdown" id="sortDropdown">
-          <button
-            type="button"
-            class="sort-trigger"
-            id="sortTrigger"
-            aria-haspopup="listbox"
-            aria-expanded="false"
-            aria-controls="sortMenu"
-            aria-label="Urutkan file"
-          >
-            <span class="sort-trigger-label" id="sortLabel">Terbaru</span>
-            <span class="sort-caret" aria-hidden="true"></span>
-          </button>
-          <ul class="sort-menu" id="sortMenu" role="listbox" aria-label="Urutan file" tabindex="-1">
-            <li role="option" class="sort-option" data-value="newest" aria-selected="true">Terbaru</li>
-            <li role="option" class="sort-option" data-value="oldest" aria-selected="false">Terlama</li>
-            <li role="option" class="sort-option" data-value="name" aria-selected="false">Nama A-Z</li>
-            <li role="option" class="sort-option" data-value="name_desc" aria-selected="false">Nama Z-A</li>
-            <li role="option" class="sort-option" data-value="largest" aria-selected="false">Terbesar</li>
-            <li role="option" class="sort-option" data-value="smallest" aria-selected="false">Terkecil</li>
-          </ul>
+        <div class="command-actions">
+          <button type="button" class="date-filter" id="recentFilter" aria-pressed="false"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#calendar-days"></use></svg>30 hari terakhir</button>
+          <div class="sort-dropdown" id="sortDropdown">
+            <button
+              type="button"
+              class="sort-trigger"
+              id="sortTrigger"
+              aria-haspopup="listbox"
+              aria-expanded="false"
+              aria-controls="sortMenu"
+              aria-labelledby="sortAccessibleLabel sortLabel"
+            >
+              <span id="sortAccessibleLabel" class="sr-only">Urutkan file</span><span class="sort-trigger-label" id="sortLabel">Terbaru</span>
+              <svg class="sort-caret" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#chevron-down"></use></svg>
+            </button>
+            <ul class="sort-menu" id="sortMenu" role="listbox" aria-label="Urutan file" tabindex="-1">
+              <li role="option" class="sort-option" data-value="newest" aria-selected="true">Terbaru</li>
+              <li role="option" class="sort-option" data-value="oldest" aria-selected="false">Terlama</li>
+              <li role="option" class="sort-option" data-value="name" aria-selected="false">Nama A-Z</li>
+              <li role="option" class="sort-option" data-value="name_desc" aria-selected="false">Nama Z-A</li>
+              <li role="option" class="sort-option" data-value="largest" aria-selected="false">Terbesar</li>
+              <li role="option" class="sort-option" data-value="smallest" aria-selected="false">Terkecil</li>
+            </ul>
+          </div>
+          <div class="view-controls">
+            <button type="button" class="icon-btn-bar" data-layout="list" aria-label="Tampilan daftar" title="Tampilan daftar" aria-pressed="true"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#list"></use></svg></button>
+            <button type="button" class="library-layout-toggle" id="libraryLayoutToggle" data-layout="grid" aria-label="Tampilan grid" title="Tampilan grid" aria-pressed="false" aria-controls="libraryPaneMain"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#layout-grid"></use></svg></button>
+          </div>
+          <button type="button" class="library-select" id="librarySelectToggle" aria-pressed="false">Pilih</button>
         </div>
       </div>
     </div>
-    <div id="tagFilterBar" class="tag-filter-bar" hidden aria-label="Filter by tag"></div>
+    <div id="tagFilterBar" class="tag-filter-bar" hidden aria-label="Filter tag"></div>
 
     <div id="bulkBar" class="bulk-bar" hidden>
-      <span id="bulkCount">0 selected</span>
+      <div class="bulk-summary">
+        <span id="bulkCount" role="status">0 dipilih</span>
+        <button type="button" class="btn-ghost bulk-btn" id="bulkClear">Batal</button>
+      </div>
       <div class="bulk-actions">
-        <button type="button" class="btn-secondary bulk-btn bulk-btn-icon" id="bulkDownload" hidden title="Download" aria-label="Download">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/>
-          </svg>
+        <button type="button" class="btn-secondary bulk-btn bulk-btn-icon" id="bulkDownload" hidden title="Unduh" aria-label="Unduh">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#download"></use></svg>
         </button>
-        <button type="button" class="btn-secondary bulk-btn" id="bulkRestore" hidden>Restore</button>
-        <button type="button" class="btn-danger bulk-btn" id="bulkTrash">Trash</button>
-        <button type="button" class="btn-danger bulk-btn bulk-btn-purge" id="bulkPurge" hidden title="Delete forever" aria-label="Delete forever">Purge</button>
-        <button type="button" class="btn-ghost bulk-btn" id="bulkClear">Clear</button>
+        <button type="button" class="btn-secondary bulk-btn" id="bulkRestore" hidden>Pulihkan</button>
+        <button type="button" class="btn-danger bulk-btn" id="bulkTrash">Ke Sampah</button>
+        <button type="button" class="btn-danger bulk-btn bulk-btn-purge" id="bulkPurge" hidden>Hapus permanen</button>
+        <button type="button" class="btn-secondary bulk-btn" id="bulkTags">Tag</button>
+        <!-- TODO: aktifkan Pindahkan setelah tersedia API folder. -->
+        <button type="button" class="btn-secondary bulk-btn" id="bulkMove" disabled>Pindahkan</button>
       </div>
     </div>
 
     <div id="trashBar" class="trash-bar" hidden>
-      <span>Items in trash auto-delete after 30 days.</span>
-      <button type="button" class="btn-danger btn-sm" id="emptyTrashBtn">Empty trash</button>
+      <span>File di Sampah otomatis dihapus setelah 30 hari.</span>
+      <button type="button" class="btn-danger btn-sm" id="emptyTrashBtn">Kosongkan Sampah</button>
     </div>
 
-    <input type="file" id="fileInput" class="file-input-hidden" multiple
+    <input type="file" id="fileInput" aria-label="Pilih file untuk diunggah" class="file-input-hidden" multiple
       accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.rtf,.txt,.csv,.md,.json,.zip,.rar,.7z,.mp4,.webm,.mov,.avi,.mkv,.m4v,.jpg,.jpeg,.png,.webp,.gif,.heic,.heif,.avif,.bmp" />
 
     <div id="uploadProgress" class="upload-progress-bar" hidden aria-live="polite">
       <div class="up-head">
-        <span class="up-label" id="progressLabel">UPLOADING</span>
+        <span class="up-label" id="progressLabel">Unggahan</span>
         <span class="up-pct" id="progressPct">0%</span>
+        <button type="button" id="uploadMinimize" aria-pressed="false" class="icon-btn-bar" aria-label="Ciutkan progres unggah"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#chevron-down"></use></svg></button>
       </div>
       <div class="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progressBar">
         <div class="progress-fill" id="progressFill"></div>
       </div>
       <div class="up-meta">
-        <span class="up-file" id="progressText">Preparing...</span>
+        <span class="up-file" id="progressText">Menyiapkan…</span>
         <span class="up-count" id="progressCount"></span>
       </div>
+      <ul id="uploadFiles" class="upload-files"></ul>
       <div class="upload-controls" id="uploadControls">
-        <button type="button" class="btn-secondary btn-sm" id="uploadPause">Pause</button>
-        <button type="button" class="btn-ghost btn-sm" id="uploadCancel">Cancel</button>
+        <button type="button" class="btn-secondary btn-sm" id="uploadPause">Jeda</button>
+        <button type="button" class="btn-ghost btn-sm" id="uploadCancel">Batal</button>
       </div>
     </div>
 
     <main class="panel">
+      <section class="recent-files" id="recentFiles" aria-labelledby="recentFilesTitle" hidden>
+        <h2 id="recentFilesTitle">Terbaru</h2>
+        <div class="recent-file-list" id="recentFileList"></div>
+      </section>
       <!-- Adjacent kinds are prefetched into real panes so a swipe stays continuous. -->
       <div class="library-swipe-viewport" id="librarySwipeViewport">
         <div class="library-swipe-track" id="librarySwipeTrack">
           <div class="library-pane library-pane-neighbor library-pane-prev" id="libraryPanePrev" aria-hidden="true"></div>
           <div class="library-pane library-pane-main" id="libraryPaneMain">
-            <div id="mediaGrid" class="media-grid"></div>
-            <div id="docList" class="doc-list hidden"></div>
+            <div id="mediaGrid" class="media-grid" role="list" aria-label="Kisi file"></div>
+            <div class="library-columns">
+              <span></span><button type="button" data-column-sort="name" aria-label="Urutkan berdasarkan nama">Nama <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#arrow-up-down"></use></svg></button>
+              <span>Tag</span><button type="button" data-column-sort="largest">Ukuran <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#arrow-up-down"></use></svg></button>
+              <button type="button" data-column-sort="newest">Diunggah <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#arrow-up-down"></use></svg></button><span></span>
+            </div>
+            <div id="docList" class="doc-list hidden" role="list" aria-label="Daftar file"></div>
           </div>
           <div class="library-pane library-pane-neighbor library-pane-next" id="libraryPaneNext" aria-hidden="true"></div>
         </div>
@@ -317,33 +228,186 @@
     </main>
   </div>
 
-  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-labelledby="lightboxName" aria-hidden="true">
-    <div class="lightbox-bg" aria-hidden="true"></div>
+  <nav class="drive-bottom-nav" aria-label="Navigasi cepat Vault">
+    <button type="button" data-drive-nav="all" class="drive-nav-btn is-active" aria-current="page" title="Beranda" ><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#folder-open"></use></svg><span>Beranda</span></button>
+    <button type="button" data-drive-nav="recent" class="drive-nav-btn" title="Terbaru" ><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#clock"></use></svg><span>Terbaru</span></button>
+    <button type="button" data-drive-nav="tags" class="drive-nav-btn" title="Tag" ><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#tag"></use></svg><span>Tag</span></button>
+    <button type="button" data-drive-nav="account" class="drive-nav-btn" title="Akun" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#user-round"></use></svg><span>Akun</span></button>
+  </nav>
+  <button type="button" data-drive-nav="upload" class="upload-fab" aria-label="Unggah file" title="Unggah file"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#plus"></use></svg></button>
+  <aside id="fileInspector" class="file-inspector" aria-labelledby="fileInspectorTitle" hidden>
+    <div class="inspector-header"><h2 id="fileInspectorTitle">Info file</h2>
+      <button type="button" id="inspectorClose" class="icon-btn-bar" aria-label="Tutup info file"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#x"></use></svg></button>
+    </div>
+    <div id="inspectorBody"></div>
+  </aside>
+  <div id="dropZone" class="drop-zone" hidden><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#upload"></use></svg><strong>Letakkan file untuk mengunggah</strong></div>
 
-    <header class="lightbox-top">
-      <div class="lightbox-top-left">
-        <span class="lightbox-brand">PREVIEW</span>
-        <span class="lightbox-pos" id="lightboxPos" hidden></span>
-      </div>
-      <button type="button" class="lightbox-close" id="lightboxClose" aria-label="Close">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
-          <path d="M6 6l12 12M18 6L6 18"/>
-        </svg>
-      </button>
+  <dialog class="drive-dialog" id="settingsDialog" aria-labelledby="settingsDialogTitle">
+    <header class="drive-dialog-head"><h2 id="settingsDialogTitle">Pengaturan</h2>
+      <form method="dialog"><button class="drive-close" aria-label="Tutup"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#x"></use></svg></button></form>
     </header>
+    <section class="drive-status-card">
+      <h3>Tampilan</h3>
+      <label class="settings-field">
+        <span>Tema</span>
+        <span class="settings-select">
+          <select id="settingsTheme" data-theme-picker>
+            <option value="system">Sistem</option>
+            <option value="light">Terang</option>
+            <option value="dark">Gelap</option>
+          </select>
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#chevron-down"></use></svg>
+        </span>
+      </label>
+      <label class="settings-field">
+        <span>Kerapatan</span>
+        <span class="settings-select">
+          <select id="densityMode">
+            <option value="comfortable">Nyaman</option>
+            <option value="compact">Ringkas</option>
+          </select>
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#chevron-down"></use></svg>
+        </span>
+      </label>
+    </section>
+    <section class="drive-status-card">
+      <h3>Penyimpanan &amp; keamanan</h3>
+      <div class="settings-actions">
+        <button type="button" data-drive-nav="status"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#hard-drive"></use></svg> Status penyimpanan &amp; 2FA</button>
+        <button type="button" data-menu="password"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#key-round"></use></svg> Ganti kata sandi</button>
+        <button type="button" data-menu="2fa"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#shield-check"></use></svg> Kelola 2FA</button>
+        <button type="button" id="showSessions"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#monitor"></use></svg> Sesi aktif</button>
+        <button type="button" data-menu="audit"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#clipboard-list"></use></svg> Log aktivitas</button>
+        <button type="button" id="refreshLibBtn"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#refresh-cw"></use></svg> Muat ulang file</button>
+        <button type="button" id="scrollTopBtn"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#arrow-up"></use></svg> Kembali ke atas</button>
+      </div>
+      <ul id="sessionsList" hidden></ul>
+    </section>
+    <section class="drive-status-card"><h3>Tentang</h3><p>VRAXTAL Vault · VRAXTAL Technology</p></section>
+    <section class="drive-status-card settings-danger">
+      <h3>Zona berbahaya</h3>
+      <div class="settings-actions">
+        <button type="button" id="emptyTrashSidebarBtn"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#trash-2"></use></svg> Kosongkan Sampah</button>
+        <button type="button" id="logoutAllBtn"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#monitor"></use></svg> Cabut sesi lain</button>
+        <button type="button" id="logoutBtn"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#log-out"></use></svg> Keluar</button>
+      </div>
+    </section>
+  </dialog>
+  <dialog class="drive-dialog" id="tagsDialog" aria-labelledby="tagsDialogTitle">
+    <header class="drive-dialog-head"><h2 id="tagsDialogTitle">Tag</h2>
+      <form method="dialog"><button class="drive-close" aria-label="Tutup"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#x"></use></svg></button></form>
+    </header>
+    <div id="tagsCatalog" class="tags-catalog tag-filter-bar">Memuat tag…</div>
+  </dialog>
+  <dialog class="drive-dialog" id="shortcutsDialog" aria-labelledby="shortcutsDialogTitle">
+    <header class="drive-dialog-head"><h2 id="shortcutsDialogTitle">Pintasan keyboard</h2>
+      <form method="dialog"><button class="drive-close" aria-label="Tutup"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#x"></use></svg></button></form>
+    </header>
+    <dl class="shortcut-list">
+      <div><dt>Cari file</dt><dd><kbd>/</kbd></dd></div>
+      <div><dt>Pindah fokus file</dt><dd><kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd></dd></div>
+      <div><dt>Buka file</dt><dd><kbd>Enter</kbd></dd></div>
+      <div><dt>Pilih semua file yang dimuat</dt><dd><kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>A</kbd></dd></div>
+      <div><dt>Ganti nama</dt><dd><kbd>F2</kbd></dd></div>
+      <div><dt>Hapus file</dt><dd><kbd>Hapus</kbd></dd></div>
+      <div><dt>Tutup atau batalkan</dt><dd><kbd>Esc</kbd></dd></div>
+    </dl>
+  </dialog>
+  <dialog class="drive-dialog" id="idleWarning" aria-labelledby="idleTitle">
+    <header class="drive-dialog-head"><h2 id="idleTitle">Vault akan terkunci</h2></header>
+    <p>Vault terkunci dalam <strong id="idleSeconds">30</strong> detik karena tidak ada aktivitas.</p>
+    <div class="drive-dialog-actions"><button type="button" class="btn-primary" id="staySignedIn" autofocus>Tetap masuk</button></div>
+  </dialog>
+  <dialog class="drive-dialog" id="renameDialog" aria-labelledby="renameDialogTitle">
+    <header class="drive-dialog-head"><h2 id="renameDialogTitle">Ganti nama</h2>
+      <form method="dialog"><button class="drive-close" aria-label="Tutup"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#x"></use></svg></button></form>
+    </header>
+    <form id="renameForm">
+      <label for="renameInput">Nama file</label><input id="renameInput" name="name" required maxlength="255" autocomplete="off" />
+      <div class="drive-dialog-actions"><button type="submit" class="btn-primary">Simpan</button>
+        <button type="submit" formmethod="dialog" class="btn-secondary" formnovalidate>Batal</button></div>
+    </form>
+  </dialog>
+  <dialog class="drive-dialog" id="bulkTagDialog" aria-labelledby="bulkTagDialogTitle">
+    <header class="drive-dialog-head"><h2 id="bulkTagDialogTitle">Tambah tag</h2>
+      <form method="dialog"><button class="drive-close" aria-label="Tutup"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#x"></use></svg></button></form>
+    </header>
+    <form id="bulkTagForm">
+      <label for="bulkTagInput">Tag, pisahkan dengan koma</label><input id="bulkTagInput" required maxlength="660" />
+      <div class="drive-dialog-actions"><button type="submit" class="btn-primary">Tambahkan</button></div>
+    </form>
+  </dialog>
+  <dialog class="drive-dialog" id="driveStatus" aria-labelledby="driveStatusTitle">
+    <header class="drive-dialog-head">
+      <div><h2 id="driveStatusTitle">Server &amp; keamanan</h2><p id="driveStatusConnection" role="status">Memuat status&hellip;</p></div>
+      <form method="dialog"><button type="submit" class="drive-close" aria-label="Tutup status" autofocus><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#x"></use></svg></button></form>
+    </header>
+    <section class="drive-status-card" aria-labelledby="statusStorageTitle">
+      <div class="drive-card-head"><h3 id="statusStorageTitle">Penyimpanan</h3><strong id="driveStatusCapacity">&mdash;</strong></div>
+      <progress id="driveStatusUsage" max="100" value="0" aria-label="Persentase penyimpanan terpakai" hidden></progress>
+      <dl class="drive-status-list">
+        <div><dt>Ruang tersedia</dt><dd id="driveStatusFree">&mdash;</dd></div>
+        <div><dt>Foto <span id="statPhotos" class="status-file-count"></span></dt><dd id="driveStatusPhotos">&mdash;</dd></div>
+        <div><dt>Video <span id="statVideos" class="status-file-count"></span></dt><dd id="driveStatusVideos">&mdash;</dd></div>
+        <div><dt>Dokumen <span id="statDocs" class="status-file-count"></span></dt><dd id="driveStatusDocs">&mdash;</dd></div>
+      </dl>
+    </section>
+    <section class="drive-status-card" aria-labelledby="statusSecurityTitle">
+      <h3 id="statusSecurityTitle">Keamanan drive</h3>
+      <dl class="drive-status-list">
+        <div><dt>Enkripsi tersimpan</dt><dd id="driveStatusEncryption">&mdash;</dd></div>
+        <div><dt>Verifikasi dua langkah</dt><dd id="driveStatusMfa">&mdash;</dd></div>
+        <div><dt>Backup terakhir</dt><dd id="driveStatusBackup">&mdash;</dd></div>
+      </dl>
+      <div class="drive-dialog-actions">
+        <button type="button" class="btn-secondary" data-status-action="2fa">Kelola 2FA</button>
+        <button type="button" class="btn-secondary" data-status-action="audit">Log aktivitas</button>
+      </div>
+    </section>
+  </dialog>
 
-    <button type="button" class="lightbox-nav lightbox-prev" id="lightboxPrev" aria-label="Previous" hidden title="Previous (<-)">
-      <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
-    </button>
-    <button type="button" class="lightbox-nav lightbox-next" id="lightboxNext" aria-label="Next" hidden title="Next (->)">
-      <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>
-    </button>
+  <dialog class="drive-dialog search-palette" id="searchPalette" aria-labelledby="searchPaletteTitle">
+    <header class="drive-dialog-head">
+      <h2 id="searchPaletteTitle">Cari di Vault</h2>
+      <form method="dialog"><button type="submit" class="drive-close" aria-label="Tutup pencarian"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#x"></use></svg></button></form>
+    </header>
+    <form id="paletteForm" class="palette-form" role="search">
+      <input type="search" id="paletteQuery" maxlength="160" placeholder="Nama, catatan, atau tag" aria-label="Cari file" enterkeyhint="search" autofocus />
+      <button type="submit" class="btn-primary">Cari</button>
+    </form>
+    <div class="drive-dialog-actions">
+      <button type="button" class="btn-secondary" data-palette-action="upload">Unggah file</button>
+      <button type="button" class="btn-secondary" data-palette-action="favorites">Favorit</button>
+      <button type="button" class="btn-secondary" data-palette-action="status">Status server</button>
+    </div>
+  </dialog>
+
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-labelledby="lightboxName" aria-hidden="true">
+    <header class="lightbox-top">
+      <button type="button" class="viewer-icon-btn" id="lightboxClose" aria-label="Tutup pratinjau" title="Tutup pratinjau">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#x"></use></svg>
+      </button>
+      <h2 class="lightbox-name" id="lightboxName"></h2>
+      <div class="lightbox-actions">
+        <button type="button" class="viewer-icon-btn" id="lightboxZoom" aria-label="Perbesar gambar" aria-pressed="false" hidden><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#zoom-in"></use></svg></button>
+        <button type="button" class="viewer-icon-btn" id="lightboxInfoBtn" aria-label="Info file" aria-haspopup="dialog" title="Info file">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#info"></use></svg>
+        </button>
+        <button type="button" class="viewer-icon-btn" id="lightboxDownload" aria-label="Unduh file" title="Unduh file">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#download"></use></svg>
+        </button>
+        <button type="button" class="viewer-icon-btn" id="lightboxActionsBtn" aria-label="Aksi file" aria-haspopup="dialog" title="Aksi file">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#ellipsis"></use></svg>
+        </button>
+      </div>
+    </header>
 
     <div class="lightbox-content" id="lightboxContent">
       <div class="viewer-stage" id="viewerStage">
-        <div class="viewer-loading" id="viewerLoading" hidden>
+        <div class="viewer-loading" id="viewerLoading" role="status" hidden>
           <div class="spinner" aria-hidden="true"></div>
-          <span>Loading...</span>
+          <span class="sr-only">Memuat pratinjau</span>
         </div>
         <img id="lightboxImg" class="hidden" alt="" decoding="async" draggable="false" />
         <video
@@ -357,117 +421,109 @@
           preload="auto"
           draggable="false"
         ></video>
-        <iframe id="lightboxPdf" class="hidden pdf-frame" title="PDF preview"></iframe>
+        <audio id="lightboxAudio" class="hidden" controls preload="metadata"></audio>
+        <iframe id="lightboxPdf" class="hidden pdf-frame" title="Pratinjau PDF"></iframe>
         <div id="lightboxDoc" class="hidden doc-preview-fallback">
-          <div class="doc-preview-icon" aria-hidden="true"></div>
-          <p>Preview not available for this format</p>
-          <button type="button" class="btn-primary" id="lightboxDocDownload">Download file</button>
-        </div>
-      </div>
-
-      <div class="lightbox-meta">
-        <div class="lightbox-meta-main">
-          <div class="lightbox-name" id="lightboxName"></div>
-          <div class="lightbox-info" id="lightboxInfo"></div>
-          <div class="lightbox-tags" id="lightboxTags"></div>
-          <section class="viewer-note-card" id="viewerNoteCard" hidden aria-labelledby="viewerNoteTitle">
-            <div class="viewer-note-head">
-              <strong id="viewerNoteTitle">Catatan pribadi</strong>
-              <button type="button" id="viewerNoteCopy" class="viewer-copy-btn">Salin</button>
-            </div>
-            <p id="viewerNoteText"></p>
-          </section>
-          <section class="viewer-security-card" aria-label="Spesifikasi enkripsi file">
-            <div class="viewer-security-title">
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l8 4v5c0 5-3.4 8-8 9-4.6-1-8-4-8-9V7l8-4z"/><path d="M9 12l2 2 4-4"/></svg>
-              <strong>Enkripsi at-rest server</strong>
-            </div>
-            <dl>
-              <div><dt>Algoritma</dt><dd>AES-256-GCM</dd></div>
-              <div><dt>Ukuran</dt><dd id="viewerSecuritySize">-</dd></div>
-              <div><dt>Diunggah</dt><dd id="viewerSecurityDate">-</dd></div>
-              <div><dt>Status</dt><dd id="viewerSecurityStatus">Terenkripsi</dd></div>
-            </dl>
-          </section>
-          <div class="tag-edit-row" id="tagEditRow" hidden>
-            <input type="text" id="tagInput" placeholder="Tags, comma separated" autocomplete="off" />
-            <button type="button" class="btn-secondary btn-sm" id="tagSaveBtn">Save</button>
-          </div>
-        </div>
-        <div class="lightbox-actions">
-          <button type="button" id="lightboxActionsBtn" class="lb-btn" title="File actions">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M20.6 13.4l-7.2 7.2a2 2 0 01-2.8 0L3 13V4h9l8.6 8.6a2 2 0 010 2.8z"/><circle cx="7.5" cy="7.5" r="1.2" fill="currentColor" stroke="none"/></svg>
-            <span>Actions</span>
-          </button>
-          <button type="button" id="lightboxDownload" class="lb-btn lb-btn-accent" title="Download">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/></svg>
-            <span>Save</span>
-          </button>
-          <button type="button" id="lightboxDelete" class="lb-btn lb-btn-danger" title="Trash">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
-            <span>Trash</span>
-          </button>
-          <button type="button" id="lightboxCloseBtn" class="lb-btn" title="Close">
-            <span>Close</span>
-          </button>
+          <span class="doc-preview-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#file-text"></use></svg>
+          </span>
+          <p>Pratinjau tidak tersedia untuk format ini.</p>
+          <button type="button" class="btn-secondary" id="lightboxDocDownload">Unduh file</button>
         </div>
       </div>
     </div>
+
+    <nav class="lightbox-nav" id="lightboxNav" aria-label="Navigasi media" hidden>
+      <button type="button" class="viewer-icon-btn" id="lightboxPrev" aria-label="Sebelumnya" title="Sebelumnya">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#chevron-left"></use></svg>
+      </button>
+      <span class="lightbox-pos" id="lightboxPos" role="status"></span>
+      <button type="button" class="viewer-icon-btn" id="lightboxNext" aria-label="Berikutnya" title="Berikutnya">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#chevron-right"></use></svg>
+      </button>
+    </nav>
+
+    <dialog class="viewer-details" id="viewerDetails" aria-labelledby="viewerDetailsTitle">
+      <header class="viewer-details-head">
+        <h2 id="viewerDetailsTitle">Info file</h2>
+        <form method="dialog">
+          <button type="submit" class="viewer-icon-btn" aria-label="Tutup info" title="Tutup info" autofocus>
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#x"></use></svg>
+          </button>
+        </form>
+      </header>
+      <dl class="viewer-details-list">
+        <div><dt>Nama</dt><dd id="viewerDetailsName"></dd></div>
+        <div><dt>Ukuran</dt><dd id="viewerDetailsSize"></dd></div>
+        <div><dt>Diunggah</dt><dd id="viewerDetailsDate"></dd></div>
+        <div><dt>Akses</dt><dd>Privat</dd></div>
+      </dl>
+      <div class="lightbox-tags" id="lightboxTags" hidden></div>
+      <section class="viewer-note-card" id="viewerNoteCard" hidden aria-labelledby="viewerNoteTitle">
+        <div class="viewer-note-head">
+          <h3 id="viewerNoteTitle">Catatan pribadi</h3>
+          <button type="button" class="viewer-copy-btn" id="viewerNoteCopy">Salin</button>
+        </div>
+        <p id="viewerNoteText"></p>
+        <p id="viewerNoteStatus" role="status"></p>
+      </section>
+    </dialog>
   </div>
 
   <div class="modal-backdrop" id="passwordModal" hidden aria-hidden="true">
-    <div class="modal" role="dialog" aria-labelledby="passwordModalTitle">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="passwordModalTitle">
       <div class="modal-head">
-        <h2 id="passwordModalTitle">Change key</h2>
-        <button type="button" class="modal-x" id="passwordModalClose" aria-label="Close">x</button>
+        <h2 id="passwordModalTitle">Ganti kata sandi</h2>
+        <button type="button" class="modal-x" id="passwordModalClose" aria-label="Tutup"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#x"></use></svg></button>
       </div>
       <form id="passwordForm" autocomplete="off">
         <div class="field">
-          <label for="currentPassword">Current key</label>
+          <label for="currentPassword">Kata sandi saat ini</label>
           <input type="password" id="currentPassword" name="currentPassword" required maxlength="200" autocomplete="current-password" />
         </div>
         <div class="field">
-          <label for="newPassword">New key</label>
-          <input type="password" id="newPassword" name="newPassword" required minlength="12" maxlength="200" autocomplete="new-password" placeholder="12-200 chars" />
+          <label for="newPassword">Kata sandi baru</label>
+          <input type="password" id="newPassword" name="newPassword" required minlength="12" maxlength="200" autocomplete="new-password" placeholder="12–200 karakter" />
         </div>
         <div class="field">
-          <label for="confirmPassword">Confirm new key</label>
+          <label for="confirmPassword">Ulangi kata sandi baru</label>
           <input type="password" id="confirmPassword" name="confirmPassword" required minlength="12" maxlength="200" autocomplete="new-password" />
         </div>
         <p id="passwordFormError" class="error-msg" hidden></p>
         <div class="modal-actions">
-          <button type="button" class="btn-ghost" id="passwordModalCancel">Cancel</button>
-          <button type="submit" class="btn-primary" id="passwordSubmit">Save</button>
+          <button type="button" class="btn-ghost" id="passwordModalCancel">Batal</button>
+          <button type="submit" class="btn-primary" id="passwordSubmit">Simpan</button>
         </div>
       </form>
     </div>
   </div>
 
   <div class="modal-backdrop" id="confirmModal" hidden aria-hidden="true">
-    <div class="modal" role="dialog" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
       <div class="modal-head">
-        <h2 id="confirmTitle">Confirm</h2>
-        <button type="button" class="modal-x" id="confirmClose" aria-label="Close">x</button>
+        <h2 id="confirmTitle">Konfirmasi</h2>
+        <button type="button" class="modal-x" id="confirmClose" aria-label="Tutup"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#x"></use></svg></button>
       </div>
-      <p class="modal-lead" id="confirmMessage">Are you sure?</p>
+      <p class="modal-lead" id="confirmMessage">Lanjutkan tindakan ini?</p>
       <p id="confirmDetail" class="confirm-detail" hidden></p>
+      <div class="field" id="confirmTyping" hidden><label for="confirmInput" id="confirmTypingLabel"></label><input id="confirmInput" autocomplete="off" spellcheck="false" /></div>
       <div class="modal-actions">
-        <button type="button" class="btn-ghost" id="confirmCancel">Cancel</button>
-        <button type="button" class="btn-danger" id="confirmOk">Delete</button>
+        <button type="button" class="btn-ghost" id="confirmCancel">Batal</button>
+        <button type="button" class="btn-danger" id="confirmOk">Hapus</button>
       </div>
     </div>
   </div>
 
   <div class="modal-backdrop" id="totpModal" hidden aria-hidden="true">
-    <div class="modal modal-wide" role="dialog" aria-labelledby="totpModalTitle">
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="totpModalTitle">
       <div class="modal-head">
         <h2 id="totpModalTitle">Keamanan login (2FA)</h2>
-        <button type="button" class="modal-x" id="totpModalClose" aria-label="Close">x</button>
+        <button type="button" class="modal-x" id="totpModalClose" aria-label="Tutup"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#x"></use></svg></button>
       </div>
-      <div id="totpStatus" class="modal-lead">Loading...</div>
+      <div id="totpStatus" class="modal-lead">Memuat…</div>
 
       <div id="passkeyListWrap" hidden>
-        <ul id="passkeyList" class="passkey-list" style="list-style:none;padding:0;margin:0 0 1rem;"></ul>
+        <ul id="passkeyList" class="passkey-list"></ul>
       </div>
 
       <div id="totpSetup" hidden>
@@ -496,7 +552,7 @@
       <div id="totpDisable" hidden>
         <p class="modal-lead">Nonaktifkan 2FA. Butuh password + kode TOTP saat ini.</p>
         <div class="field">
-          <label for="totpDisablePass">Password</label>
+          <label for="totpDisablePass">Kata sandi</label>
           <input type="password" id="totpDisablePass" autocomplete="current-password" />
         </div>
         <div class="field">
@@ -514,13 +570,13 @@
       </div>
 
       <section id="recoveryCodes" class="recovery-codes" hidden aria-labelledby="recoveryCodesTitle">
-        <h3 id="recoveryCodesTitle">Recovery codes</h3>
+        <h3 id="recoveryCodesTitle">Kode pemulihan</h3>
         <p class="modal-lead" id="recoveryStatus">Opsional setelah 2FA aktif.</p>
       </section>
       <p id="totpError" class="error-msg" hidden></p>
       <div class="modal-actions">
-        <button type="button" class="btn-ghost" id="totpModalCancel">Close</button>
-        <button type="button" class="btn-secondary" id="totpSetupBtn" hidden>Setup 2FA</button>
+        <button type="button" class="btn-ghost" id="totpModalCancel">Tutup</button>
+        <button type="button" class="btn-secondary" id="totpSetupBtn" hidden>Siapkan 2FA</button>
       </div>
     </div>
   </div>
@@ -528,12 +584,12 @@
   <div class="modal-backdrop" id="reauthModal" hidden aria-hidden="true">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="reauthTitle">
       <div class="modal-head">
-        <h2 id="reauthTitle">Confirm identity</h2>
-        <button type="button" class="modal-x" id="reauthClose" aria-label="Close">x</button>
+        <h2 id="reauthTitle">Konfirmasi identitas</h2>
+        <button type="button" class="modal-x" id="reauthClose" aria-label="Tutup"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#x"></use></svg></button>
       </div>
-      <p class="modal-lead">Password required to permanently delete files.</p>
+      <p class="modal-lead">Masukkan kata sandi untuk menghapus file secara permanen.</p>
       <div class="field">
-        <label for="reauthPassword">Password</label>
+        <label for="reauthPassword">Kata sandi</label>
         <input type="password" id="reauthPassword" autocomplete="current-password" maxlength="200" />
       </div>
       <div class="field" id="reauthTotpField" hidden>
@@ -542,8 +598,8 @@
       </div>
       <p class="error-msg" id="reauthError" hidden></p>
       <div class="modal-actions">
-        <button type="button" class="btn-ghost" id="reauthCancel">Cancel</button>
-        <button type="button" class="btn-primary" id="reauthSubmit">Confirm</button>
+        <button type="button" class="btn-ghost" id="reauthCancel">Batal</button>
+        <button type="button" class="btn-primary" id="reauthSubmit">Konfirmasi</button>
       </div>
     </div>
   </div>
@@ -553,111 +609,59 @@
       <div class="action-sheet-handle" aria-hidden="true"></div>
       <div class="modal-head action-sheet-head">
         <div class="action-head-text">
-          <p class="action-kicker" id="actionTitle">File actions</p>
+          <p class="action-kicker" id="actionTitle">Aksi file</p>
           <h2 class="action-file-name" id="actionFileName"></h2>
           <p class="action-file-meta" id="actionFileMeta"></p>
         </div>
-        <button type="button" class="modal-x action-sheet-x" id="actionClose" aria-label="Close">x</button>
+        <button type="button" class="modal-x action-sheet-x" id="actionClose" aria-label="Tutup"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#x"></use></svg></button>
       </div>
       <div class="action-sheet-body">
         <div class="field action-field">
-          <label for="actionNotes">Notes</label>
-          <textarea id="actionNotes" rows="3" maxlength="2000" placeholder="Private notes for this file"></textarea>
+          <label for="actionNotes">Catatan</label>
+          <textarea id="actionNotes" rows="3" maxlength="2000" placeholder="Catatan pribadi untuk file ini"></textarea>
         </div>
         <div class="field action-field">
-          <label for="actionTags">Tags</label>
-          <input type="text" id="actionTags" maxlength="660" autocomplete="off" placeholder="work, receipt, archive" />
+          <label for="actionTags">Tag</label>
+          <input type="text" id="actionTags" maxlength="660" autocomplete="off" placeholder="kerja, kuitansi, arsip" />
         </div>
         <p class="error-msg" id="actionError" hidden></p>
         <div class="action-grid" id="actionGrid">
-          <button type="button" class="action-chip" id="actionRename">Rename</button>
-          <button type="button" class="action-chip" id="actionPin">Pin</button>
-          <button type="button" class="action-chip" id="actionDownload">Download</button>
-          <button type="button" class="action-chip action-chip-danger" id="actionTrash">Trash</button>
-          <button type="button" class="action-chip" id="actionRestore" hidden>Restore</button>
+          <button type="button" class="action-chip" id="actionInfo">Info file</button>
+          <button type="button" class="action-chip" id="actionRename">Ganti nama</button>
+          <button type="button" class="action-chip" id="actionPin">Favoritkan</button>
+          <button type="button" class="action-chip" id="actionDownload">Unduh</button>
+          <button type="button" class="action-chip" id="actionRestore" hidden>Pulihkan</button>
+          <button type="button" class="action-chip action-chip-danger" id="actionTrash">Ke Sampah</button>
         </div>
       </div>
       <div class="modal-actions action-sheet-footer">
-        <button type="button" class="btn-ghost" id="actionCancel">Close</button>
-        <button type="button" class="btn-primary" id="actionSave">Save</button>
+        <button type="button" class="btn-ghost" id="actionCancel">Tutup</button>
+        <button type="button" class="btn-primary" id="actionSave">Simpan</button>
       </div>
     </div>
   </div>
 
   <div class="modal-backdrop" id="auditModal" hidden aria-hidden="true">
-    <div class="modal modal-wide" role="dialog" aria-labelledby="auditModalTitle">
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="auditModalTitle">
       <div class="modal-head">
-        <h2 id="auditModalTitle">Audit log</h2>
-        <button type="button" class="modal-x" id="auditModalClose" aria-label="Close">x</button>
+        <h2 id="auditModalTitle">Log aktivitas</h2>
+        <button type="button" class="modal-x" id="auditModalClose" aria-label="Tutup"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#x"></use></svg></button>
       </div>
-      <div class="audit-list" id="auditList">Loading...</div>
+      <div class="audit-list" id="auditList">Memuat…</div>
       <div class="modal-actions">
-        <button type="button" class="btn-ghost" id="auditModalCancel">Close</button>
-        <button type="button" class="btn-secondary" id="auditRefresh">Refresh</button>
-      </div>
-    </div>
-  </div>
-
-  <div class="modal-backdrop" id="serverModal" hidden aria-hidden="true">
-    <div class="modal modal-wide server-modal" role="dialog" aria-modal="true" aria-labelledby="serverModalTitle">
-      <div class="modal-head">
-        <div>
-          <p class="modal-kicker">Runtime nyata</p>
-          <h2 id="serverModalTitle">Server VPS &amp; enkripsi</h2>
-        </div>
-        <button type="button" class="modal-x" id="serverModalClose" aria-label="Tutup">&times;</button>
-      </div>
-      <p class="modal-lead">Status ini dibaca langsung dari Vault. Konfigurasi sensitif dan credential tidak pernah ditampilkan di browser.</p>
-
-      <div class="server-status-grid" aria-live="polite">
-        <article><span>Endpoint</span><strong>vault.vraxtal.site</strong><small>Cloudflare Tunnel &rarr; 127.0.0.1:3002</small></article>
-        <article><span>Service</span><strong id="serverServiceStatus">Memeriksa&hellip;</strong><small>Node.js / Express</small></article>
-        <article><span>Enkripsi</span><strong id="serverEncryptionStatus">Memeriksa&hellip;</strong><small>Password-wrapped data key</small></article>
-        <article><span>Backup</span><strong id="serverBackupStatus">Memeriksa&hellip;</strong><small id="serverBackupDetail">Snapshot terverifikasi</small></article>
-      </div>
-
-      <section class="server-storage-card" aria-label="Pemakaian storage VPS">
-        <div class="server-storage-head"><span>Storage VPS</span><strong id="serverStorageText">Memeriksa&hellip;</strong></div>
-        <div class="server-storage-track"><span id="serverStorageFill" style="width:0%"></span></div>
-        <div class="server-storage-meta"><span id="serverStorageFree">-</span><span id="serverVaultUsed">-</span></div>
-      </section>
-
-      <div class="server-guide-tabs" role="tablist" aria-label="Toolkit server">
-        <button type="button" class="server-guide-tab is-active" data-server-tab="health" role="tab" aria-selected="true">Health check</button>
-        <button type="button" class="server-guide-tab" data-server-tab="deploy" role="tab" aria-selected="false">Deploy</button>
-        <button type="button" class="server-guide-tab" data-server-tab="security" role="tab" aria-selected="false">Keamanan</button>
-      </div>
-      <div class="server-guide-panel" data-server-panel="health">
-        <div class="server-code-head"><strong>Cek service + loopback</strong><button type="button" class="server-copy-btn" data-copy-target="serverHealthCode">Salin</button></div>
-        <pre id="serverHealthCode"><code>ssh vault "systemctl is-active brankas cloudflared-inz; curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:3002/"</code></pre>
-      </div>
-      <div class="server-guide-panel" data-server-panel="deploy" hidden>
-        <div class="server-code-head"><strong>Deploy code dari repo lokal</strong><button type="button" class="server-copy-btn" data-copy-target="serverDeployCode">Salin</button></div>
-        <pre id="serverDeployCode"><code>cd C:\Users\fahno\Documents\vraxtal-vault
-.\deploy\deploy-code.ps1 -SkipNpm</code></pre>
-      </div>
-      <div class="server-guide-panel" data-server-panel="security" hidden>
-        <ul class="server-security-list">
-          <li><strong>AES-256-GCM</strong><span>Isi file terenkripsi per chunk di disk.</span></li>
-          <li><strong>Password + TOTP</strong><span>Data key hanya dibuka setelah autentikasi berhasil.</span></li>
-          <li><strong>Private loopback</strong><span>Node hanya listen di 127.0.0.1:3002.</span></li>
-        </ul>
-      </div>
-      <p class="error-msg" id="serverModalError" hidden></p>
-      <div class="modal-actions">
-        <button type="button" class="btn-ghost" id="serverModalCancel">Tutup</button>
-        <button type="button" class="btn-primary" id="serverRefreshBtn">Tes koneksi</button>
+        <button type="button" class="btn-ghost" id="auditModalCancel">Tutup</button>
+        <button type="button" class="btn-secondary" id="auditRefresh">Muat ulang</button>
       </div>
     </div>
   </div>
 
   <div class="modal-backdrop" id="dupModal" hidden aria-hidden="true">
-    <div class="modal modal-wide" role="dialog" aria-labelledby="dupModalTitle">
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="dupModalTitle">
       <div class="modal-head">
-        <h2 id="dupModalTitle">Possible duplicate</h2>
-        <button type="button" class="modal-x" id="dupModalClose" aria-label="Close">x</button>
+        <h2 id="dupModalTitle">Kemungkinan duplikat</h2>
+        <button type="button" class="modal-x" id="dupModalClose" aria-label="Tutup"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#x"></use></svg></button>
       </div>
-      <p class="dup-lead" id="dupLead">Some files have the same name and size as items in the vault.</p>
+      <p class="dup-lead" id="dupLead">Beberapa file memiliki nama dan ukuran yang sama dengan file di Vault.</p>
       <ul class="dup-list" id="dupList"></ul>
       <p class="dup-hint" id="dupHint"></p>
       <div class="modal-actions modal-actions-stack">
@@ -667,12 +671,13 @@
         <button type="button" class="btn-secondary" id="dupUploadAll">
           Upload all anyway
         </button>
-        <button type="button" class="btn-ghost" id="dupCancel">Cancel</button>
+        <button type="button" class="btn-ghost" id="dupCancel">Batal</button>
       </div>
     </div>
   </div>
 
-  <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script src="/js/vault.js?v=135"></script>
+  <div id="toast" class="toast"><span id="toastText" role="status" aria-live="polite"></span><button type="button" id="toastUndo" hidden>Urungkan</button></div>
+  <script src="/js/ui.js?v=149"></script>
+  <script src="/js/vault.js?v=149"></script>
 </body>
 </html>

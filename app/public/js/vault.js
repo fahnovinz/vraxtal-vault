@@ -1,6 +1,7 @@
 'use strict';
 
 (function () {
+  const { icon, fileIcon, fileName, interpretType, trapFocus } = window.VaultUi;
   const drive = /^\/drive\/([a-z0-9_-]+)\/vault\/?$/.exec(location.pathname);
   const drivePrefix = drive ? '/drive/' + drive[1] : '';
   const loginUrl = drivePrefix + '/';
@@ -21,6 +22,7 @@
   // Block long-press "Select all / Copy" + image save menus on all non-editable UI.
   function blockNativeTextMenu(e) {
     if (isEditableTarget(e.target)) return;
+    if (e.type === 'contextmenu' && e.target.closest('.media-card,.doc-card')) return;
     e.preventDefault();
     e.stopPropagation();
     return false;
@@ -82,6 +84,8 @@
     listAbort: null,
     selectMode: false,
     selected: {},
+    selectionAnchor: null,
+    inspectorId: null,
     tagFilter: '',
     allTags: [],
     loadGen: 0,
@@ -102,18 +106,15 @@
       maxFilesPerRequest: 100,
       notesMaxLen: 2000,
     },
-    // Grid density locked to comfortable (toggle removed from UI)
-    density: 'comfortable',
     counts: { total: 0, photos: 0, videos: 0, documents: 0, trash: 0 },
     // Viewer: bump on each open so stale video events never fight the next item
     viewerSeq: 0,
+    viewerOpener: null,
     videoCleanup: null,
     // Auto-logout after idle (default 5 min; server session matches)
     idleLogoutMs: 5 * 60 * 1000,
     lastActivityAt: Date.now(),
     idleTimer: null,
-    runtimeStatus: null,
-    runtimeStorage: null,
   };
 
   const $ = (sel, root) => (root || document).querySelector(sel);
@@ -135,31 +136,46 @@
   }
 
   function createTimeoutSignal(ms, externalSignal) {
-    if (externalSignal) return { signal: externalSignal, cancel: function () {} };
     const timeout = Math.max(1, Number(ms) || 20000);
+    if (externalSignal && externalSignal.aborted) {
+      return { signal: externalSignal, cancel: function () {} };
+    }
     if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
-      return { signal: AbortSignal.timeout(timeout), cancel: function () {} };
+      if (!externalSignal) return { signal: AbortSignal.timeout(timeout), cancel: function () {} };
+      if (typeof AbortSignal.any === 'function') {
+        return { signal: AbortSignal.any([externalSignal, AbortSignal.timeout(timeout)]), cancel: function () {} };
+      }
     }
     if (typeof AbortController !== 'undefined') {
       const controller = new AbortController();
-      const timer = setTimeout(function () { controller.abort(); }, timeout);
+      const abort = function () { controller.abort(); };
+      const timer = setTimeout(abort, timeout);
+      if (externalSignal) externalSignal.addEventListener('abort', abort, { once: true });
       return {
         signal: controller.signal,
-        cancel: function () { clearTimeout(timer); },
+        cancel: function () {
+          clearTimeout(timer);
+          if (externalSignal) externalSignal.removeEventListener('abort', abort);
+        },
       };
     }
     return { signal: null, cancel: function () {} };
   }
 
-  function toast(msg, type) {
+  function toast(msg, type, undo) {
     const el = $('#toast');
     if (!el) return;
-    el.textContent = msg;
+    $('#toastText').textContent = msg;
+    const button = $('#toastUndo');
+    button.hidden = !undo;
+    button.onclick = undo ? function () { button.hidden = true; undo(); } : null;
     el.className = 'toast show' + (type ? ' ' + type : '');
     clearTimeout(toast._t);
     toast._t = setTimeout(function () {
       el.className = 'toast';
-    }, 2500);
+      button.hidden = true;
+      button.onclick = null;
+    }, undo ? 7000 : 3200);
   }
 
   function api(path, opts) {
@@ -183,11 +199,12 @@
       init.body = typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body);
     }
     return fetch(apiUrl(path), init).then(function (res) {
-      timed.cancel();
       if (res.status === 401) {
+        if (!state.locking) { state.locking = true; clearPrivateUi(); }
         window.location.replace(loginUrl);
         return Promise.reject(makeRequestError('Unauthorized', 401));
       }
+      if (res.ok && !state.locking) state.idleLastVerifiedAt = Date.now();
       // bulk zip returns binary (don't parse as JSON)
       const ct = (res.headers.get('content-type') || '').toLowerCase();
       if (ct.indexOf('application/zip') !== -1) {
@@ -200,7 +217,8 @@
       }
       return res
         .json()
-        .catch(function () {
+        .catch(function (err) {
+          if (timed.signal && timed.signal.aborted) throw err;
           return {};
         })
         .then(function (data) {
@@ -217,12 +235,11 @@
           return data;
         });
     }).catch(function (err) {
-      timed.cancel();
-      if (err && err.name === 'AbortError' && !err.status) {
+      if (timed.signal && timed.signal.aborted && !(opts.signal && opts.signal.aborted)) {
         throw makeRequestError('Request timeout', 0);
       }
       throw err;
-    });
+    }).finally(timed.cancel);
   }
 
   function ensureCsrf() {
@@ -233,10 +250,13 @@
   }
 
   function markActivity() {
-    state.lastActivityAt = Date.now();
+    if (!$('#idleWarning')?.open) state.lastActivityAt = Date.now();
   }
 
   function forceLogout(reason) {
+    if (state.locking) return;
+    state.locking = true;
+    clearPrivateUi();
     try {
       if (state.idleTimer) {
         clearInterval(state.idleTimer);
@@ -250,7 +270,7 @@
         try {
           sessionStorage.setItem(
             'vraxtal_logout_reason' + drivePrefix,
-            reason || 'Session expired - login again for security.'
+            reason || 'Sesi berakhir. Masuk kembali untuk membuka Vault.'
           );
         } catch (e2) { /* ignore */ }
         window.location.replace(loginUrl);
@@ -262,13 +282,16 @@
   }
 
   function checkIdleLogout() {
-    if (state.uploading) {
-      // Don't kick mid-upload; treat upload as activity
-      markActivity();
-      return;
-    }
-    if (idleMs() >= state.idleLogoutMs) {
-      forceLogout('Logged out after 5 minutes idle.');
+    if (state.locking) return;
+    if (state.uploading) { markActivity(); return; }
+    const last = Math.min(state.lastActivityAt, state.idleLastVerifiedAt || state.lastActivityAt);
+    const remaining = last + state.idleLogoutMs - Date.now();
+    if (remaining <= 0) {
+      forceLogout('Sesi terkunci karena tidak ada aktivitas.');
+    } else if (remaining <= 30000 && document.visibilityState === 'visible') {
+      const dialog = $('#idleWarning');
+      $('#idleSeconds').textContent = Math.ceil(remaining / 1000);
+      if (!dialog.open) dialog.showModal();
     }
   }
 
@@ -308,33 +331,45 @@
       },
       { passive: true }
     );
-    // Poll every 15s (also covers tab left open in background)
+    const warning = $('#idleWarning');
+    warning.addEventListener('cancel', event => event.preventDefault());
+    const stay = $('#staySignedIn');
+    stay.addEventListener('click', function () {
+      stay.disabled = true;
+      api('/api/auth/verify', { timeout: 5000 }).then(function () {
+        warning.close();
+        markActivity();
+      }).catch(function () { toast('Gagal memperpanjang sesi. Coba lagi.'); })
+        .finally(function () { stay.disabled = false; });
+    });
     if (state.idleTimer) clearInterval(state.idleTimer);
-    state.idleTimer = setInterval(checkIdleLogout, 15000);
+    state.idleTimer = setInterval(checkIdleLogout, 1000);
   }
 
   function formatSize(n) {
-    const v = Number(n);
-    if (!Number.isFinite(v) || v < 0) return '0 B';
-    if (v < 1024) return Math.round(v) + ' B';
-    if (v < 1024 * 1024) return (v / 1024).toFixed(v < 10 * 1024 ? 1 : 0) + ' KB';
-    if (v < 1024 * 1024 * 1024) return (v / (1024 * 1024)).toFixed(v < 10 * 1024 * 1024 ? 1 : 1) + ' MB';
-    return (v / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+    const bytes = Number(n);
+    if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+    if (bytes < 1024) return Math.round(bytes) + ' B';
+    const units = ['KB', 'MB', 'GB', 'TB'];
+    const exponent = Math.min(units.length, Math.floor(Math.log(bytes) / Math.log(1024)));
+    return (bytes / 1024 ** exponent).toLocaleString('id-ID', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + ' ' + units[exponent - 1];
   }
 
-  function formatDate(iso) {
-    if (!iso) return '';
-    try {
-      return new Date(iso).toLocaleString('id-ID', {
-        day: 'numeric',
-        month: 'short',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-    } catch (e) {
-      return iso;
+  const dateFormat = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+  const relativeDate = new Intl.RelativeTimeFormat('id-ID', { numeric: 'auto' });
+
+  function formatDate(iso, relative = false) {
+    if (!iso) return '—';
+    const date = new Date(/^\d{4}-\d{2}-\d{2} /.test(iso) ? iso.replace(' ', 'T') + 'Z' : iso);
+    if (!Number.isFinite(date.getTime())) return iso;
+    const minutes = Math.floor((Date.now() - date.getTime()) / 60000);
+    if (relative && minutes >= 0) {
+      if (minutes === 0) return 'Baru saja';
+      if (minutes < 60) return relativeDate.format(-minutes, 'minute');
+      if (minutes < 1440) return relativeDate.format(-Math.floor(minutes / 60), 'hour');
+      if (minutes < 2880) return 'Kemarin';
     }
+    return dateFormat.format(date);
   }
 
   function escapeHtml(s) {
@@ -346,7 +381,7 @@
   }
 
   function kindLabel(k) {
-    return ({ photo: 'Photo', video: 'Video', document: 'Docs' })[k] || k;
+    return ({ photo: 'Foto', video: 'Video', document: 'Dokumen' })[k] || k;
   }
 
   function itemMediaKind(item) {
@@ -378,6 +413,9 @@
     const bar = $('#bulkBar');
     const count = selectedIds().length;
     const inTrash = state.kind === 'trash';
+    const toggle = $('#librarySelectToggle');
+    toggle.setAttribute('aria-pressed', String(state.selectMode));
+    toggle.textContent = state.selectMode ? 'Selesai' : 'Pilih';
     if (!bar) return;
     // Selection is active whenever any card is selected (long-press multi-select)
     if (count === 0) {
@@ -386,7 +424,7 @@
     }
     bar.removeAttribute('hidden');
     const c = $('#bulkCount');
-    if (c) c.textContent = count + ' selected';
+    if (c) c.textContent = count + ' dipilih';
     const dl = $('#bulkDownload');
     const restore = $('#bulkRestore');
     const trash = $('#bulkTrash');
@@ -395,13 +433,15 @@
     if (restore) restore.hidden = !inTrash;
     if (trash) trash.hidden = inTrash;
     if (purge) purge.hidden = !inTrash;
+    $('#bulkTags').hidden = inTrash;
+    $('#bulkMove').hidden = inTrash;
   }
 
   function setSelectMode(on) {
     const next = !!on;
     const was = state.selectMode;
     state.selectMode = next;
-    if (!next) state.selected = {};
+    if (!next) { state.selected = {}; state.selectionAnchor = null; }
     document.body.classList.toggle('select-mode', state.selectMode);
     updateBulkBar();
     // Full re-render when entering/leaving so checkmarks show/hide
@@ -444,7 +484,10 @@
       if (el.classList.contains('media-card') || el.classList.contains('doc-card')) {
         el.classList.toggle('is-selected', !!state.selected[id]);
         const check = el.querySelector('.select-check');
-        if (check) check.classList.toggle('on', !!state.selected[id]);
+        if (check) {
+          check.classList.toggle('on', !!state.selected[id]);
+          check.setAttribute('aria-pressed', String(Boolean(state.selected[id])));
+        }
       }
     });
   }
@@ -475,6 +518,9 @@
   }
 
   // -- Viewer ------------------------------------------------
+
+  let viewerHistoryId = null;
+  let viewerBackPending = false;
 
   function setViewerLoading(on) {
     const el = $('#viewerLoading');
@@ -587,29 +633,31 @@
     const vid = $('#lightboxVideo');
     const pdf = $('#lightboxPdf');
     const doc = $('#lightboxDoc');
+    const audio = $('#lightboxAudio');
+    if (audio?.hasAttribute('src')) {
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+      audio.classList.add('hidden');
+    }
     if (img) {
       cancelPhotoPreload();
       img.classList.add('hidden');
-      img.classList.remove('is-blur', 'is-sharp');
+      img.classList.remove('is-blur', 'is-sharp', 'is-zoomed');
       img.removeAttribute('src'); // release decoded preview bytes
     }
     if (vid) {
       vid.classList.add('hidden');
       hardResetVideo(vid);
     }
-    if (pdf) {
-      pdf.classList.add('hidden');
-      pdf.removeAttribute('src');
+    if (pdf?.hasAttribute('src')) {
+      // Removing the loaded frame avoids adding an about:blank navigation.
+      const blank = pdf.cloneNode(false);
+      blank.removeAttribute('src');
+      blank.classList.add('hidden');
+      pdf.replaceWith(blank);
     }
     if (doc) doc.classList.add('hidden');
-  }
-
-  /** Photo + video only (not PDF / other docs) for left-right browse */
-  function mediaPlaylist() {
-    return state.items.filter(function (i) {
-      const mk = itemMediaKind(i);
-      return mk === 'photo' || mk === 'video';
-    });
   }
 
   function canBrowseMedia(item) {
@@ -618,27 +666,16 @@
   }
 
   function updateLightboxNav(item) {
-    const prev = $('#lightboxPrev');
-    const next = $('#lightboxNext');
-    if (!prev || !next) return;
-    if (!canBrowseMedia(item)) {
-      prev.hidden = true;
-      next.hidden = true;
-      return;
-    }
-    const list = mediaPlaylist();
-    if (list.length < 2) {
-      prev.hidden = true;
-      next.hidden = true;
-      return;
-    }
-    prev.hidden = false;
-    next.hidden = false;
+    const list = item ? state.items : [];
+    const index = list.findIndex(function (entry) { return entry.id === item.id; });
+    const showNav = list.length > 1 && index >= 0;
+    $('#lightboxNav').hidden = !showNav;
+    $('#lightboxPos').textContent = showNav ? (index + 1) + ' / ' + list.length : '';
   }
 
   function navigateViewer(delta) {
-    if (!state.current || !canBrowseMedia(state.current)) return;
-    const list = mediaPlaylist();
+    if (!state.current) return;
+    const list = state.items;
     if (list.length < 2) return;
     let idx = -1;
     for (let i = 0; i < list.length; i++) {
@@ -653,16 +690,50 @@
     openViewer(list[nextIdx]);
   }
 
-  function openViewer(item) {
+  function openViewerDetails() {
+    const item = state.current;
     if (!item) return;
+
+    $('#viewerDetailsName').textContent = item.name;
+    $('#viewerDetailsSize').textContent = formatSize(item.size);
+    $('#viewerDetailsDate').textContent = formatDate(item.createdAt);
+
+    const tagsEl = $('#lightboxTags');
+    const tags = item.tags || [];
+    tagsEl.hidden = tags.length === 0;
+    tagsEl.innerHTML = tags.map(function (tag) {
+      const label = escapeHtml(tag);
+      return '<button type="button" class="tag-chip" data-action="filter-tag" data-tag="' + label + '">' + label + '</button>';
+    }).join('');
+
+    const note = String(item.notes || '').trim();
+    $('#viewerNoteCard').hidden = !note;
+    $('#viewerNoteText').textContent = note;
+    $('#viewerNoteStatus').textContent = '';
+    $('#viewerDetails').showModal();
+  }
+
+  function openViewer(item, opener) {
+    if (!item || viewerBackPending) return;
     if (state.selectMode) {
       toggleSelect(item.id);
       return;
     }
 
-    state.current = item;
     const lb = $('#lightbox');
     if (!lb) return;
+    const opening = !lb.classList.contains('is-open');
+    if (opening) {
+      state.viewerOpener = opener || document.activeElement;
+      if (!history.state?.vaultPreview) {
+        try {
+          history.pushState({ ...history.state, vaultPreview: true }, '');
+        } catch (err) { /* browser can restrict history changes */ }
+      }
+    }
+    viewerHistoryId = item.id;
+    state.current = item;
+    $('#viewerDetails').close();
 
     // Reset any in-progress finger-drag transform on the stage
     const stage = $('#viewerStage');
@@ -675,85 +746,24 @@
     hideAllViewers();
     setViewerLoading(true);
 
-    $('#lightboxName').textContent = item.name;
-
-    // Position in media playlist (photo/video only)
-    const infoEl = $('#lightboxInfo');
-    const posEl = $('#lightboxPos');
-    let info =
-      kindLabel(item.kind) +
-      ' . ' +
-      formatSize(item.size) +
-      ' . ' +
-      formatDate(item.createdAt);
-    if (posEl) {
-      posEl.hidden = true;
-      posEl.textContent = '';
-    }
-    if (canBrowseMedia(item)) {
-      const list = mediaPlaylist();
-      let pos = -1;
-      for (let i = 0; i < list.length; i++) {
-        if (list[i].id === item.id) {
-          pos = i;
-          break;
-        }
-      }
-      if (pos >= 0 && list.length > 0) {
-        if (posEl) {
-          posEl.hidden = false;
-          posEl.textContent = pos + 1 + ' / ' + list.length;
-        }
-      }
-    }
-    if (infoEl) infoEl.textContent = info;
-
-    const tagsEl = $('#lightboxTags');
-    if (tagsEl) {
-      const tags = item.tags || [];
-      tagsEl.innerHTML = tags
-        .map(function (t) {
-          return (
-            '<button type="button" class="tag-chip" data-action="filter-tag" data-tag="' +
-            escapeHtml(t) +
-            '">' +
-            escapeHtml(t) +
-            '</button>'
-          );
-        })
-        .join('');
-    }
-    const noteCard = $('#viewerNoteCard');
-    const noteText = $('#viewerNoteText');
-    const note = String(item.notes || '').trim();
-    if (noteCard && noteText) {
-      noteCard.hidden = !note;
-      noteText.textContent = note;
-    }
-    const securitySize = $('#viewerSecuritySize');
-    const securityDate = $('#viewerSecurityDate');
-    const securityStatus = $('#viewerSecurityStatus');
-    if (securitySize) securitySize.textContent = formatSize(item.size);
-    if (securityDate) securityDate.textContent = formatDate(item.createdAt);
-    if (securityStatus) securityStatus.textContent = 'Terenkripsi di VPS';
-    const tagRow = $('#tagEditRow');
-    if (tagRow) tagRow.hidden = true;
-    const tagInput = $('#tagInput');
-    if (tagInput) tagInput.value = (item.tags || []).join(', ');
-
-    const delBtn = $('#lightboxDelete');
-    const actionsBtn = $('#lightboxActionsBtn');
-    if (actionsBtn) actionsBtn.hidden = false;
-    if (delBtn) {
-      delBtn.textContent = state.kind === 'trash' ? 'Delete forever' : 'Trash';
-    }
-
+    const name = $('#lightboxName');
+    name.textContent = item.name;
+    name.title = item.name;
     updateLightboxNav(item);
 
-    const viewKind = itemMediaKind(item) || item.kind;
+    const viewKind = item.deletedAt ? '' : itemMediaKind(item) || item.kind;
+    const pdfFile = !item.deletedAt && isPdf(item);
+    const zoom = $('#lightboxZoom');
+    zoom.hidden = viewKind !== 'photo' || Boolean(item.deletedAt);
+    zoom.setAttribute('aria-pressed', 'false');
+    zoom.setAttribute('aria-label', 'Perbesar gambar');
+    zoom.querySelector('use').setAttribute('href', '/icons/lucide.svg?v=149#zoom-in');
+    $('#lightboxDownload').hidden = Boolean(item.deletedAt);
+    $('#lightboxDocDownload').hidden = Boolean(item.deletedAt);
     if (viewKind === 'photo') {
       const img = $('#lightboxImg');
       guardMediaElement(img);
+      img.alt = item.name;
       img.setAttribute('draggable', 'false');
       const thumbUrl = apiUrl('/api/files/' + item.id + '/thumb');
       const previewUrl = apiUrl('/api/files/' + item.id + '/preview');
@@ -867,7 +877,12 @@
           setViewerLoading(false);
         }
       }, 8000);
-    } else if (isPdf(item)) {
+    } else if (interpretType(item) === 'audio' && !item.deletedAt) {
+      const audio = $('#lightboxAudio');
+      audio.classList.remove('hidden');
+      audio.src = apiUrl('/api/files/' + item.id + '/view');
+      setViewerLoading(false);
+    } else if (pdfFile) {
       const pdf = $('#lightboxPdf');
       pdf.classList.remove('hidden');
       pdf.src = apiUrl('/api/files/' + item.id + '/view#toolbar=1');
@@ -882,239 +897,94 @@
     lb.classList.add('is-open');
     lb.setAttribute('aria-hidden', 'false');
     document.body.style.overflow = 'hidden';
+    if (opening) $('#lightboxClose').focus({ preventScroll: true });
   }
 
   function closeViewer() {
+    if (!state.current || viewerBackPending) return;
+    if (history.state?.vaultPreview) {
+      viewerBackPending = true;
+      history.back();
+    }
+    dismissViewer();
+  }
+
+  function syncViewerHistory(event) {
+    viewerBackPending = false;
+    if (!event.state?.vaultPreview) {
+      if (state.current) dismissViewer();
+      return;
+    }
+    if (!state.current && !state.selectMode) {
+      const item = state.items.find(function (entry) { return entry.id === viewerHistoryId; });
+      if (item) openViewer(item);
+    }
+  }
+
+  function dismissViewer() {
     const lb = $('#lightbox');
     if (!lb) return;
+    if (state.current) {
+      if ($('#actionModal').classList.contains('is-open')) closeActionSheet();
+      if ($('#confirmModal').classList.contains('is-open')) $('#confirmCancel').click();
+      if ($('#reauthModal').classList.contains('is-open')) $('#reauthCancel').click();
+      clearTimeout($('#viewerStage')._navT);
+    }
+    $('#viewerDetails').close();
+    if (state.viewerOpener?.isConnected) state.viewerOpener.focus({ preventScroll: true });
+    if (lb.contains(document.activeElement)) document.activeElement.blur();
     hideAllViewers();
     setViewerLoading(false);
-    const prev = $('#lightboxPrev');
-    const next = $('#lightboxNext');
-    if (prev) prev.hidden = true;
-    if (next) next.hidden = true;
+    $('#lightboxNav').hidden = true;
+    $('#viewerDetailsName').textContent = '';
+    $('#viewerNoteText').textContent = '';
+    $('#lightboxName').textContent = '';
     lb.classList.remove('is-open');
     lb.setAttribute('aria-hidden', 'true');
     document.body.style.overflow = '';
     state.current = null;
+    state.viewerOpener = null;
   }
 
   // -- Load / render -----------------------------------------
 
   const auxRequests = { storage: null, tags: null, status: null };
 
-  function updateServerCenter() {
-    const status = state.runtimeStatus || {};
-    const storage = state.runtimeStorage || {};
-    const hasStatus = Boolean(state.runtimeStatus);
-    const disk = storage.disk || {};
-    const vault = storage.vault || {};
-    const encryptionEl = $('#serverEncryptionStatus');
-    const backupEl = $('#serverBackupStatus');
-    const backupDetail = $('#serverBackupDetail');
-    const storageText = $('#serverStorageText');
-    const storageFree = $('#serverStorageFree');
-    const vaultUsed = $('#serverVaultUsed');
-    const storageFill = $('#serverStorageFill');
-
-    if (encryptionEl) {
-      encryptionEl.textContent = !hasStatus
-        ? 'Memeriksa...'
-        : status.encryptionUnlocked
-        ? 'AES-256-GCM aktif'
-        : status.encryptionAtRest
-          ? 'Terenkripsi, terkunci'
-          : 'Tidak tersedia';
-    }
-    if (backupEl) {
-      backupEl.textContent = !hasStatus ? 'Memeriksa...' : status.backupWarning ? 'Perlu perhatian' : 'Sehat';
-    }
-    if (backupDetail) {
-      backupDetail.textContent = !hasStatus
-        ? 'Menunggu status server'
-        : status.lastBackupAt
-        ? 'Terakhir ' + Math.round(Number(status.backupAgeHours) || 0) + ' jam lalu'
-        : 'Belum ada backup terdeteksi';
-    }
-    const total = Number(disk.total) || 0;
-    const free = Number(disk.free) || 0;
-    const usedPct = Math.max(0, Math.min(100, Number(disk.usedPct) || 0));
-    if (storageText) storageText.textContent = total ? usedPct + '% terpakai' : 'Belum tersedia';
-    if (storageFree) storageFree.textContent = total ? formatSize(free) + ' bebas dari ' + formatSize(total) : '-';
-    if (vaultUsed) vaultUsed.textContent = vault.total != null ? 'Vault ' + formatSize(Number(vault.total) || 0) : '-';
-    if (storageFill) storageFill.style.width = usedPct + '%';
-  }
-
-  function renderStorageManager(data) {
-    const byKindEl = $('#storageByKind');
-    const topEl = $('#storageTopFiles');
-    const byKind = Array.isArray(data && data.byKind) ? data.byKind : [];
-    const topFiles = Array.isArray(data && data.topFiles) ? data.topFiles : [];
-    if (byKindEl) {
-      byKindEl.innerHTML = byKind.length
-        ? byKind
-            .map(function (row) {
-              return (
-                '<div class="storage-kind-row"><span>' +
-                escapeHtml(kindLabel(row.kind)) +
-                ' (' +
-                (Number(row.count) || 0) +
-                ')</span><span>' +
-                formatSize(Number(row.bytes) || 0) +
-                '</span></div>'
-              );
-            })
-            .join('')
-        : '<div class="storage-kind-row"><span>No file breakdown</span></div>';
-    }
-    if (topEl) {
-      topEl.innerHTML = topFiles.length
-        ? '<p class="sidebar-section-label">Largest files</p>' +
-          topFiles
-            .map(function (file) {
-              return (
-                '<button type="button" class="storage-file-row" data-action="search-file" data-name="' +
-                escapeHtml(file.name) +
-                '"><span class="name">' +
-                escapeHtml(file.name) +
-                '</span><span>' +
-                formatSize(Number(file.size) || 0) +
-                '</span></button>'
-              );
-            })
-            .join('')
-        : '';
+  function renderStorageAvailability(data) {
+    const free = data?.free ?? data?.disk?.free;
+    const total = data?.total ?? data?.disk?.total;
+    const available = Boolean(data?.ok && Number.isFinite(free) && free >= 0);
+    const showTrack = available && Number.isFinite(total) && total > 0;
+    const label = available ? formatSize(free) : 'Tidak tersedia';
+    const value = $('#storageAvailable');
+    if (value.textContent !== label) value.textContent = label;
+    $('#storageTrack').hidden = !showTrack;
+    const used = showTrack ? Math.max(0, total - free) : 0;
+    const percent = showTrack ? Math.min(100, used / total * 100) : 0;
+    $('#storageFill').style.width = percent + '%';
+    $('#driveStatusCapacity').textContent = showTrack ? formatSize(used) + ' / ' + formatSize(total) : '—';
+    $('#driveStatusFree').textContent = label;
+    const progress = $('#driveStatusUsage');
+    progress.hidden = !showTrack;
+    progress.value = percent;
+    const groups = Array.isArray(data?.byKind) ? data.byKind : null;
+    for (const [kind, id] of [['photo', '#driveStatusPhotos'], ['video', '#driveStatusVideos'], ['document', '#driveStatusDocs']]) {
+      const bytes = groups?.find(function (group) { return group.kind === kind; })?.bytes;
+      $(id).textContent = groups ? formatSize(bytes || 0) : '—';
     }
   }
 
   function loadStorage(force) {
     if (auxRequests.storage && !force) return auxRequests.storage;
-    const workspaceUsed = $('#workspaceVaultUsed');
-    const workspaceFree = $('#workspaceDiskFree');
     const request = api('/api/storage', { timeout: 10000 })
       .then(function (data) {
-        state.runtimeStorage = data && data.ok ? data : null;
-        updateServerCenter();
-        const text = $('#storageText');
-        const pctEl = $('#storagePct');
-        const fill = $('#storageFill');
-        const fillVault = $('#storageFillVault');
-        const vaultEl = $('#storageVault');
-        const alertEl = $('#storageAlert');
-        if (!data || !data.ok) {
-          if (text) text.textContent = 'Storage unavailable';
-          if (vaultEl) vaultEl.textContent = '-';
-          if (pctEl) pctEl.textContent = '-';
-          if (workspaceUsed) workspaceUsed.textContent = '—';
-          if (workspaceFree) workspaceFree.textContent = 'Disk tidak tersedia';
-          return;
-        }
-        renderStorageManager(data);
-        const free = Number(data.free || (data.disk && data.disk.free) || 0);
-        const total = Number(data.total || (data.disk && data.disk.total) || 0);
-        const used = Number((data.disk && data.disk.used) || Math.max(0, total - free));
-        let usedPct =
-          data.disk && data.disk.usedPct != null
-            ? Number(data.disk.usedPct)
-            : total > 0
-              ? Math.round((used / total) * 1000) / 10
-              : 0;
-        let freePct =
-          data.disk && data.disk.freePct != null
-            ? Number(data.disk.freePct)
-            : total > 0
-              ? Math.round((free / total) * 1000) / 10
-              : 0;
-        // Guard: bar must match free + used ≈ total
-        if (total > 0 && Math.abs(usedPct + freePct - 100) > 1.5) {
-          usedPct = Math.round((used / total) * 1000) / 10;
-          freePct = Math.round((free / total) * 1000) / 10;
-        }
-        const vaultMeta = data.vault || {};
-        const vaultUsed = Number(
-          vaultMeta.total != null ? vaultMeta.total : data.vaultUsed || 0
-        );
-        if (workspaceUsed) workspaceUsed.textContent = formatSize(vaultUsed);
-        if (workspaceFree) workspaceFree.textContent = formatSize(free) + (data.quotaBytes ? ' tersisa di drive' : ' kosong di VPS');
-        const vaultSharePct =
-          vaultMeta.sharePct != null
-            ? Number(vaultMeta.sharePct)
-            : total > 0
-              ? Math.min(100, Math.round((vaultUsed / total) * 1000) / 10)
-              : 0;
-
-        // Compact sidebar lines (panjang = kepotong di grid overflow:hidden)
-        // Angka tetap akurat (usable capacity / on-disk vault); detail di title tooltip
-        if (text) {
-          text.innerHTML =
-            '<span class="storage-em">' +
-            formatSize(free) +
-            '</span> free dari ' +
-            formatSize(total);
-          text.title =
-            'Disk: ' +
-            formatSize(used) +
-            ' used / ' +
-            formatSize(total) +
-            ' · ' +
-            usedPct +
-            '% used · ' +
-            freePct +
-            '% free';
-        }
-        if (pctEl) pctEl.textContent = usedPct + '% used';
-        if (fill) {
-          fill.style.width = Math.min(100, usedPct) + '%';
-          fill.classList.remove('is-warn', 'is-crit');
-          if (usedPct >= 90) fill.classList.add('is-crit');
-          else if (usedPct >= 75) fill.classList.add('is-warn');
-        }
-        if (vaultEl) {
-          vaultEl.innerHTML =
-            '<span class="storage-em">' +
-            formatSize(vaultUsed) +
-            '</span> terpakai' +
-            (total > 0 ? ' · ' + vaultSharePct + '% disk' : '');
-          const tip = [];
-          if (vaultMeta.files != null) tip.push('Files ' + formatSize(vaultMeta.files));
-          if (vaultMeta.thumbs > 0) tip.push('Thumbs ' + formatSize(vaultMeta.thumbs));
-          if (vaultMeta.staging > 0) tip.push('Staging ' + formatSize(vaultMeta.staging));
-          if (vaultMeta.db > 0) tip.push('DB ' + formatSize(vaultMeta.db));
-          if (vaultMeta.plain != null) tip.push('Logical ' + formatSize(vaultMeta.plain));
-          vaultEl.title = tip.length
-            ? 'Vault on disk · ' + tip.join(' · ')
-            : 'Vault on-disk usage';
-        }
-        if (fillVault) {
-          fillVault.style.width = Math.min(100, vaultSharePct) + '%';
-        }
-
-        if (alertEl) {
-          if (usedPct >= 90 || freePct <= 8) {
-            alertEl.hidden = false;
-            alertEl.className = 'storage-alert';
-            alertEl.textContent =
-              'Disk almost full (' + freePct + '% free). Purge trash or free space.';
-          } else if (usedPct >= 75 || freePct <= 15) {
-            alertEl.hidden = false;
-            alertEl.className = 'storage-alert is-warn';
-            alertEl.textContent = usedPct + '% used · ' + freePct + '% free left.';
-          } else {
-            alertEl.hidden = true;
-          }
-        }
+        if (auxRequests.storage === request) renderStorageAvailability(data);
       })
       .catch(function () {
-        const text = $('#storageText');
-        if (text) text.textContent = 'Storage unavailable';
-        const vaultEl = $('#storageVault');
-        if (vaultEl) vaultEl.textContent = '-';
-        if (workspaceUsed) workspaceUsed.textContent = '—';
-        if (workspaceFree) workspaceFree.textContent = 'Disk tidak tersedia';
+        if (auxRequests.storage === request) renderStorageAvailability(null);
       })
-      .then(function (value) {
+      .finally(function () {
         if (auxRequests.storage === request) auxRequests.storage = null;
-        return value;
       });
     auxRequests.storage = request;
     return request;
@@ -1130,6 +1000,7 @@
     if (state.query) params.set('q', state.query);
     if (state.pinnedOnly) params.set('pinned', '1');
     if (state.tagFilter) params.set('tag', state.tagFilter);
+    if (state.smartFilter === 'recent') params.set('smart', 'recent');
     params.set('limit', String(state.limit));
     params.set('offset', String(offset || 0));
     params.set('sort', state.sort || 'newest');
@@ -1140,21 +1011,20 @@
     const gen = ++state.loadGen;
     if (!append) {
       invalidateKindPaneCache();
+      $('#recentFiles').hidden = true;
       state.offset = 0;
       state.items = [];
+      state.hasMore = false;
+      state.loadMoreBlockedUntil = 0;
       // A newer non-append load supersedes any in-flight one — cancel its
-      // network too, not just its response (gen-guard alone still costs the VPS).
+      // network too, not just its response (a generation guard alone still uses server resources).
       if (state.listAbort) {
         try { state.listAbort.abort(); } catch (e) { /* ignore */ }
       }
       state.listAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
     }
-    const listOpts = !append && state.listAbort ? { signal: state.listAbort.signal } : undefined;
+    const listOpts = state.listAbort ? { signal: state.listAbort.signal } : undefined;
     const requestOffset = state.offset;
-
-    // Fetch both adjacent kinds beside the active request. By the time the user
-    // starts dragging, the next/previous page is normally already painted.
-    if (!append && state.kind !== 'trash') updateLibraryPeeks();
 
     if (state.kind === 'trash') {
       const params = new URLSearchParams();
@@ -1181,7 +1051,7 @@
           else tb.setAttribute('hidden', '');
         }
       }).catch(function (err) {
-        if (isAbortErr(err)) return; // superseded by a newer list request
+        if (gen !== state.loadGen || isAbortErr(err)) return;
         throw err;
       });
     }
@@ -1213,8 +1083,9 @@
       }
       updateMeta();
       render(append, items);
+      if (!append) queueLibraryPeeks();
     }).catch(function (err) {
-      if (isAbortErr(err)) return; // superseded by a newer list request
+      if (gen !== state.loadGen || isAbortErr(err)) return;
       throw err;
     });
   }
@@ -1247,6 +1118,11 @@
       bar.className = 'tag-filter-bar';
       toolbar.parentNode.insertBefore(bar, toolbar.nextSibling);
     }
+    const catalog = $('#tagsCatalog');
+    catalog.innerHTML = state.allTags.length ? state.allTags.map(function (entry) {
+      const tag = escapeHtml(entry.tag);
+      return '<button type="button" class="tag-chip" data-tag="' + tag + '">' + tag + ' · ' + Number(entry.count || 0) + '</button>';
+    }).join('') : '<p>Belum ada tag. Tambahkan tag dari aksi file.</p>';
     if (state.kind === 'trash' || !state.allTags.length) {
       bar.hidden = true;
       bar.innerHTML = '';
@@ -1254,7 +1130,7 @@
     }
     bar.hidden = false;
     const chips = state.allTags
-      .slice(0, 24)
+      .slice(0, 4)
       .map(function (t) {
         const active = state.tagFilter === t.tag ? ' is-active' : '';
         return (
@@ -1264,15 +1140,15 @@
           escapeHtml(t.tag) +
           '">' +
           escapeHtml(t.tag) +
-          ' . ' +
-          t.count +
+          ' · ' +
+          Number(t.count).toLocaleString('id-ID') +
           '</button>'
         );
       })
       .join('');
     const clear =
       state.tagFilter
-        ? '<button type="button" class="tag-chip is-active" data-action="clear-tag">x ' +
+        ? '<button type="button" class="tag-chip is-active" data-action="clear-tag" aria-label="Hapus filter tag">' + icon('x') + ' ' +
           escapeHtml(state.tagFilter) +
           '</button>'
         : '';
@@ -1386,7 +1262,7 @@
   const SIDEBAR_PREF_KEY = 'vraxtal_sidebar_desk_v3';
 
   function isDesktopSidebar() {
-    return window.matchMedia && window.matchMedia('(min-width: 900px)').matches;
+    return window.matchMedia && window.matchMedia('(min-width: 1280px)').matches;
   }
 
   /**
@@ -1439,7 +1315,7 @@
       if (v === 'closed') return false;
       if (v === 'open') return true;
     } catch (e) { /* ignore */ }
-    return false; // default desktop: closed
+    return true;
   }
 
   function openSidebar() {
@@ -1465,8 +1341,8 @@
     }
     if (toggle) {
       toggle.setAttribute('aria-expanded', 'true');
-      toggle.setAttribute('aria-label', 'Hide sidebar');
-      toggle.setAttribute('title', 'Hide sidebar');
+      toggle.setAttribute('aria-label', 'Tutup navigasi');
+      toggle.setAttribute('title', 'Tutup navigasi');
     }
   }
 
@@ -1485,8 +1361,8 @@
     if (isDesktopSidebar()) saveSidebarPref(false);
     if (toggle) {
       toggle.setAttribute('aria-expanded', 'false');
-      toggle.setAttribute('aria-label', 'Show sidebar');
-      toggle.setAttribute('title', 'Show sidebar');
+      toggle.setAttribute('aria-label', 'Buka navigasi');
+      toggle.setAttribute('title', 'Buka navigasi');
     }
   }
 
@@ -1514,10 +1390,11 @@
     const html =
       '<div class="empty-state">' +
       '<h2>GAGAL MEMUAT</h2>' +
-      '<p>' + escapeHtml((err && err.message) || 'Network error') + '</p>' +
+      '<p>' + escapeHtml((err && err.message) || 'Periksa koneksi lalu coba lagi.') + '</p>' +
       '<button type="button" class="btn-primary" data-action="retry-load">Coba lagi</button>' +
       '</div>';
     if (grid && !grid.classList.contains('hidden')) {
+      grid.setAttribute('role', 'group');
       grid.innerHTML = html;
     } else if (list) {
       list.classList.remove('hidden');
@@ -1544,11 +1421,10 @@
       state.kind === 'trash'
         ? ''
         : '<button type="button" class="btn-primary" data-action="upload">Unggah file</button>';
-    if (state.query || state.pinnedOnly || state.tagFilter) {
+    if (state.query || state.pinnedOnly || state.tagFilter || state.smartFilter) {
       return (
         '<div class="empty-state">' +
-        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2">' +
-        '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>' +
+        icon('search') +
         '<h2>Tidak ada hasil</h2>' +
         '<p>Coba kata kunci lain atau hapus filter aktif.</p>' +
         '<button type="button" class="btn-secondary" data-action="clear-filters">Hapus filter</button>' +
@@ -1557,10 +1433,7 @@
     }
     return (
       '<div class="empty-state">' +
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2">' +
-      '<rect x="3" y="11" width="18" height="11" rx="2"/>' +
-      '<path d="M7 11V7a5 5 0 0110 0v4"/>' +
-      '</svg>' +
+      icon(state.kind === 'trash' ? 'trash-2' : 'folder-open') +
       '<h2>' +
       titles[state.kind] +
       '</h2>' +
@@ -1572,50 +1445,9 @@
     );
   }
 
-  function iconDoc() {
-    return (
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">' +
-      '<path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/>' +
-      '<path d="M14 2v6h6"/></svg>'
-    );
-  }
-
-  function iconVideo() {
-    return (
-      '<svg class="kind-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">' +
-      '<rect x="2" y="5" width="15" height="14" rx="2"/>' +
-      '<path d="M17 10l5-3v10l-5-3"/></svg>'
-    );
-  }
-
-  /** Compact vertical ellipsis for card/doc action menus */
-  function iconMore() {
-    return (
-      '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false">' +
-      '<circle cx="12" cy="5" r="1.65" fill="currentColor"/>' +
-      '<circle cx="12" cy="12" r="1.65" fill="currentColor"/>' +
-      '<circle cx="12" cy="19" r="1.65" fill="currentColor"/>' +
-      '</svg>'
-    );
-  }
-
-  /** Map-pin for pinned files (not a star) — reads clearly at ~12px */
-  function iconPin() {
-    return (
-      '<svg class="pin-icon" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" focusable="false">' +
-      '<path fill="currentColor" d="M12 2.2c-3.7 0-6.7 3-6.7 6.7 0 4.7 5.4 11.4 6.2 12.4a.7.7 0 0 0 1.1 0c.8-1 6.1-7.7 6.1-12.4 0-3.7-3-6.7-6.7-6.7zm0 9.2a2.6 2.6 0 1 1 0-5.2 2.6 2.6 0 0 1 0 5.2z"/>' +
-      '</svg>'
-    );
-  }
-
-  function iconFavorite(filled) {
-    return (
-      '<svg viewBox="0 0 24 24" ' +
-      (filled ? 'fill="currentColor"' : 'fill="none"') +
-      ' stroke="currentColor" stroke-width="1.8" aria-hidden="true" focusable="false">' +
-      '<path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z"/></svg>'
-    );
-  }
+  function iconMore() { return icon('ellipsis'); }
+  function iconPin() { return icon('star', 'pin-icon'); }
+  function iconFavorite() { return icon('star'); }
 
   function favoriteButtonHtml(item) {
     return (
@@ -1641,110 +1473,58 @@
     );
   }
 
-  function encryptionBadgeHtml() {
-    return (
-      '<span class="encrypt-badge" title="Isi file terenkripsi di server">' +
-      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 018 0v3"/></svg>' +
-      'AES-256</span>'
-    );
-  }
-
-  function checkHtml(id) {
-    if (!state.selectMode) return '';
-    return (
-      '<span class="select-check' +
-      (state.selected[id] ? ' on' : '') +
-      '" aria-hidden="true"></span>'
-    );
+  function checkHtml(item) {
+    const selected = Boolean(state.selected[item.id]);
+    return '<button type="button" class="select-check' + (selected ? ' on' : '') +
+      '" data-id="' + escapeHtml(item.id) + '" data-action="select" aria-pressed="' + selected +
+      '" aria-label="Pilih ' + escapeHtml(item.name) + '">' + icon('check') + '</button>';
   }
 
   function appendRenderedItems(items) {
-    if (!items || !items.length) return;
-    const grid = $('#mediaGrid');
-    const list = $('#docList');
-    if (!grid || !list) return;
-    const media = items.filter(function (item) {
-      return item.kind === 'photo' || item.kind === 'video';
-    });
-    const docs = items.filter(function (item) { return item.kind === 'document'; });
-    const emptyGrid = grid.querySelector('.empty-state');
-    const emptyList = list.querySelector('.empty-state');
-    if (emptyGrid) emptyGrid.remove();
-    if (emptyList) emptyList.remove();
-
-    if (media.length && state.kind !== 'document') {
-      grid.classList.remove('hidden');
-      grid.insertAdjacentHTML('beforeend', mediaHtml(media));
+    if (!items?.length) return;
+    if (document.body.dataset.libraryLayout === 'list') {
+      $('#docList').insertAdjacentHTML('beforeend', docsHtml(items));
+    } else {
+      const grid = $('#mediaGrid');
+      grid.insertAdjacentHTML('beforeend', mediaHtml(items));
       bindThumbLoads(grid);
-    }
-    if (docs.length && state.kind !== 'photo' && state.kind !== 'video') {
-      list.classList.remove('hidden');
-      list.insertAdjacentHTML('beforeend', docsHtml(docs));
     }
   }
 
   function render(append, newItems) {
     const grid = $('#mediaGrid');
     const list = $('#docList');
-    if (!grid || !list) return;
     updateBulkBar();
-
     if (append) {
       appendRenderedItems(newItems || []);
       return;
     }
-
-    if (!state.items.length) {
-      grid.classList.remove('hidden');
-      list.classList.add('hidden');
-      grid.innerHTML = emptyHtml();
-      list.innerHTML = '';
-      return;
-    }
-
-    const media = state.items.filter(function (i) {
-      const mk = itemMediaKind(i);
-      return mk === 'photo' || mk === 'video';
-    });
-    const docs = state.items.filter(function (i) {
-      return i.kind === 'document';
-    });
-
-    if (state.kind === 'document' || (state.kind === 'trash' && media.length === 0)) {
-      grid.classList.add('hidden');
-      list.classList.remove('hidden');
+    unobserveThumbs(grid);
+    const focused = document.activeElement;
+    const focusId = focused?.dataset.id;
+    const focusAction = focused?.dataset.action;
+    renderRecentFiles();
+    const inList = document.body.dataset.libraryLayout === 'list' && state.items.length > 0;
+    grid.classList.toggle('hidden', inList);
+    list.classList.toggle('hidden', !inList);
+    if (inList) {
       grid.innerHTML = '';
-      list.innerHTML = (docs.length ? docsHtml(docs) : '') + (state.kind === 'trash' && media.length ? '' : docs.length ? '' : emptyHtml());
-      if (state.kind === 'trash' && !docs.length && !media.length) {
-        list.innerHTML = emptyHtml();
-      }
-      if (state.kind !== 'trash' || media.length === 0) {
-        if (state.kind === 'document') {
-          list.innerHTML = docs.length ? docsHtml(docs) : emptyHtml();
-        }
-        return;
-      }
-    }
-
-    if (state.kind === 'photo' || state.kind === 'video') {
-      list.classList.add('hidden');
-      grid.classList.remove('hidden');
+      list.innerHTML = docsHtml(state.items);
+    } else {
       list.innerHTML = '';
-      grid.innerHTML = media.length ? mediaHtml(media) : emptyHtml();
+      grid.innerHTML = state.items.length ? mediaHtml(state.items) : emptyHtml();
+      grid.setAttribute('role', state.items.length ? 'list' : 'group');
       bindThumbLoads(grid);
-      return;
     }
-
-    // all + trash mixed
-    grid.classList.toggle('hidden', media.length === 0 && docs.length > 0);
-    list.classList.toggle('hidden', docs.length === 0);
-    grid.innerHTML = media.length ? mediaHtml(media) : docs.length ? '' : emptyHtml();
-    list.innerHTML = docs.length ? docsHtml(docs) : '';
-    if (!media.length && !docs.length) {
-      grid.classList.remove('hidden');
-      grid.innerHTML = emptyHtml();
+    if (focusId && focusAction) {
+      const selector = 'button[data-action="' + CSS.escape(focusAction) + '"][data-id="' + CSS.escape(focusId) + '"]';
+      $(selector, inList ? list : grid)?.focus({ preventScroll: true });
     }
-    bindThumbLoads(grid);
+    if (state.inspectorId) {
+      const item = itemById(state.inspectorId);
+      if (item) renderInspector(item);
+      else closeInspector();
+    }
   }
 
   function mediaHtml(items, eagerLimit) {
@@ -1754,29 +1534,27 @@
         const mk = itemMediaKind(item) || item.kind;
         const useThumb = mk === 'photo' || mk === 'video';
         const thumb = useThumb
-          ? '<img src="' + apiUrl('/api/files/' + item.id + '/thumb') +
+          ? '<img ' + (eagerCount ? 'src' : 'data-thumb-src') + '="' + apiUrl('/api/files/' + item.id + '/thumb') +
             '" alt="" loading="' +
             (index < eagerCount ? 'eager' : 'lazy') +
             '" decoding="async" draggable="false" width="280" height="280" data-fallback="icon">'
-          : iconVideo();
-        const play = mk === 'video' ? '<div class="play-badge"><span>▶</span></div>' : '';
+          : fileIcon(item);
+        const play = mk === 'video' ? '<div class="play-badge">' + icon('play') + '</div>' : '';
         const loadingClass = useThumb ? ' is-loading' : '';
         const sel = state.selected[item.id] ? ' is-selected' : '';
         const pinMark = item.pinned ? pinBadgeHtml() : '';
         return (
-          '<article class="media-card' +
+          '<article role="listitem" class="media-card' +
           sel +
           (item.pinned ? ' is-pinned' : '') +
           '" data-id="' +
           item.id +
           '">' +
-          checkHtml(item.id) +
+          checkHtml(item) +
           pinMark +
           '<button type="button" class="media-open" data-action="open" data-id="' +
           item.id +
-          '" aria-label="Open ' +
-          escapeHtml(item.name) +
-          '">' +
+          '"><span class="sr-only">Buka </span>' +
           '<div class="media-thumb' +
           loadingClass +
           '" data-kind="' +
@@ -1787,28 +1565,41 @@
           '</div>' +
           '<div class="media-info">' +
           '<div class="media-name">' +
-          escapeHtml(item.name) +
+          fileName(item.name, state.query, escapeHtml) +
           '</div>' +
           '<div class="media-meta">' +
           kindLabel(item.kind) +
-          ' . ' +
+          ' · ' +
           formatSize(item.size) +
-          (item.deletedAt ? ' . ' + formatDate(item.deletedAt) : '') +
+          (item.deletedAt ? ' · ' + formatDate(item.deletedAt) : '') +
           '</div>' +
-          encryptionBadgeHtml() +
           tagsHtml(item.tags) +
           '</div></button>' +
-          favoriteButtonHtml(item) +
+          '<div class="media-actions">' + favoriteButtonHtml(item) +
           '<button type="button" class="card-actions-btn" data-action="actions" data-id="' +
           item.id +
-          '" title="Actions" aria-label="Actions for ' +
+          '" title="Aksi file" aria-label="Aksi untuk ' +
           escapeHtml(item.name) +
           '">' +
           iconMore() +
-          '</button></article>'
+          '</button></div></article>'
         );
       })
       .join('');
+  }
+
+  const thumbnailObserver = typeof IntersectionObserver === 'function' ? new IntersectionObserver(function (entries, observer) {
+    entries.forEach(function (entry) {
+      const img = entry.target;
+      if (!img.isConnected || entry.isIntersecting) observer.unobserve(img);
+      if (!img.isConnected || !entry.isIntersecting) return;
+      img.src = img.dataset.thumbSrc;
+      delete img.dataset.thumbSrc;
+    });
+  }, { rootMargin: '180px' }) : null;
+
+  function unobserveThumbs(root) {
+    if (thumbnailObserver) $$('img[data-thumb-src]', root).forEach(img => thumbnailObserver.unobserve(img));
   }
 
   function bindThumbLoads(root) {
@@ -1830,10 +1621,16 @@
         if (!wrap) return;
         wrap.classList.remove('is-loading');
         const kind = wrap.getAttribute('data-kind') || 'video';
-        const play = kind === 'video' ? '<div class="play-badge"><span>▶</span></div>' : '';
-        wrap.innerHTML = iconVideo() + play;
+        const item = itemById(wrap.closest('[data-id]')?.dataset.id) || { kind: kind };
+        const play = kind === 'video' ? '<div class="play-badge">' + icon('play') + '</div>' : '';
+        wrap.innerHTML = fileIcon(item) + play;
       };
-      if (img.complete && img.naturalWidth > 0) {
+      if (img.dataset.thumbSrc) {
+        img.addEventListener('load', mark, { once: true });
+        img.addEventListener('error', showFallbackIcon, { once: true });
+        if (thumbnailObserver) thumbnailObserver.observe(img);
+        else { img.src = img.dataset.thumbSrc; delete img.dataset.thumbSrc; }
+      } else if (img.complete && img.naturalWidth > 0) {
         mark();
       } else if (img.complete && img.naturalWidth === 0) {
         showFallbackIcon();
@@ -1848,41 +1645,33 @@
     return items
       .map(function (item) {
         const sel = state.selected[item.id] ? ' is-selected' : '';
-        const openAction = isPdf(item) || state.selectMode ? 'open' : 'open';
         const pinMark = item.pinned ? pinBadgeHtml() : '';
         return (
-          '<div class="doc-card' +
+          '<div role="listitem" class="doc-card' +
           sel +
           (item.pinned ? ' is-pinned' : '') +
           '" data-id="' +
           item.id +
           '">' +
-          checkHtml(item.id) +
+          checkHtml(item) +
           pinMark +
-          '<div class="doc-icon">' +
-          iconDoc() +
+          '<div class="doc-icon" aria-hidden="true">' +
+          fileIcon(item) +
           '</div>' +
-          '<button type="button" class="doc-info" data-action="' +
-          openAction +
-          '" data-id="' +
+          '<div class="doc-info-wrap"><button type="button" class="doc-info" data-action="open" data-id="' +
           item.id +
-          '">' +
-          '<div class="media-name">' +
-          escapeHtml(item.name) +
-          '</div>' +
-          '<div class="media-meta">' +
-          formatSize(item.size) +
-          ' . ' +
-          formatDate(item.createdAt || item.deletedAt) +
-          '</div>' +
-          encryptionBadgeHtml() +
-          tagsHtml(item.tags) +
-          '</button>' +
+          '" aria-label="Buka ' + escapeHtml(item.name) + '">' +
+          '<span class="media-name">' + fileName(item.name, state.query, escapeHtml) +
+          '</span></button><span class="file-inline-meta">' + formatSize(item.size) + ' · ' +
+          formatDate(item.deletedAt || item.createdAt, true) + '</span></div>' +
+          (tagsHtml(item.tags) || '<span class="card-tags" aria-hidden="true">—</span>') +
+          '<span class="file-size">' + formatSize(item.size) + '</span>' +
+          '<span class="file-date" title="' + escapeHtml(formatDate(item.deletedAt || item.createdAt)) + '">' + formatDate(item.deletedAt || item.createdAt, true) + '</span>' +
           '<div class="doc-actions">' +
           favoriteButtonHtml(item) +
           '<button type="button" class="card-actions-btn card-actions-btn--inline" data-action="actions" data-id="' +
           item.id +
-          '" title="Actions" aria-label="Actions for ' +
+          '" title="Aksi file" aria-label="Aksi untuk ' +
           escapeHtml(item.name) +
           '">' +
           iconMore() +
@@ -1893,30 +1682,60 @@
       .join('');
   }
 
-  function renameFile(id) {
-    const item = state.items.find(function (i) {
-      return i.id === id;
+  function renderRecentFiles() {
+    const section = $('#recentFiles');
+    const visible = state.kind === 'all' && state.sort === 'newest' && !state.query && !state.tagFilter &&
+      !state.smartFilter && !state.pinnedOnly && !state.selectMode && state.items.length > 0;
+    section.hidden = !visible;
+    const recent = $('#recentFileList');
+    recent.innerHTML = visible ? state.items.slice(0, 3).map(function (item) {
+      const kind = itemMediaKind(item) || 'document';
+      const thumbnail = kind === 'document' ? '' : '<img src="' + apiUrl('/api/files/' + item.id + '/thumb') +
+        '" alt="" width="280" height="280" decoding="async" loading="lazy" draggable="false">';
+      return '<button type="button" class="recent-file" data-action="open" data-id="' + item.id + '">' +
+        '<span class="recent-mark" data-file-kind="' + kind + '">' + fileIcon(item) + thumbnail + '</span>' +
+        '<span class="recent-file-name">' + fileName(item.name, state.query, escapeHtml) + '</span>' +
+        '<span class="recent-file-meta">' + formatDate(item.createdAt) + '</span></button>';
+    }).join('') : '';
+    $$('img', recent).forEach(function (img) {
+      if (img.complete && !img.naturalWidth) img.hidden = true;
+      else img.addEventListener('error', function () { img.hidden = true; }, { once: true });
     });
-    if (!item) return;
-    const next = window.prompt('Nama baru:', item.name);
-    if (next == null) return;
-    const name = String(next).trim();
-    if (!name || name === item.name) return;
-    return ensureCsrf()
-      .then(function () {
-        return api('/api/files/' + id + '/rename', {
-          method: 'PATCH',
-          body: { name: name },
-          timeout: 10000,
-        });
-      })
-      .then(function (data) {
-        toast('Renamed → ' + ((data && data.name) || name), 'success');
-        return loadFiles();
-      })
-      .catch(function (err) {
-        toast(err.message || 'Rename gagal');
-      });
+  }
+
+
+  function renameFile(id) {
+    const item = itemById(id);
+    if (!item || item.renaming || item.deletedAt) return;
+    const dialog = $('#renameDialog');
+    const form = $('#renameForm');
+    const input = $('#renameInput');
+    input.value = item.name;
+    dialog.showModal();
+    input.select();
+    form.onsubmit = function (event) {
+      if (event.submitter?.formMethod === 'dialog') return;
+      event.preventDefault();
+      const name = input.value.trim();
+      dialog.close();
+      if (!name || name === item.name) return;
+      const previous = item.name;
+      item.name = name;
+      item.renaming = true;
+      render();
+      ensureCsrf().then(function () {
+        return api('/api/files/' + id + '/rename', { method: 'PATCH', body: { name: name }, timeout: 10000 });
+      }).then(function (data) {
+        item.name = data.name || name;
+        toast('Nama file diperbarui', 'success');
+        return loadFiles().catch(function (err) { toast(err.message); });
+      }).catch(function (err) {
+        item.name = previous;
+        render();
+        toast(err.message || 'Gagal mengganti nama');
+      }).finally(function () { item.renaming = false; });
+    };
+    dialog.onclose = function () { input.value = ''; form.onsubmit = null; };
   }
 
   function togglePin(id) {
@@ -1934,7 +1753,7 @@
         });
       })
       .then(function () {
-        toast(pinned ? 'Pinned' : 'Unpinned', 'success');
+        toast(pinned ? 'Ditambahkan ke Favorit' : 'Dihapus dari Favorit', 'success');
         return loadFiles();
       })
       .catch(function (err) {
@@ -1973,7 +1792,7 @@
     state.actionItem = null;
   }
 
-  function openActionSheet(item) {
+  function openActionSheet(item, position) {
     if (!item) return;
     state.actionItem = item;
     const inTrash = state.kind === 'trash' || !!item.deletedAt;
@@ -1986,13 +1805,18 @@
     const trash = $('#actionTrash');
     const restore = $('#actionRestore');
     const save = $('#actionSave');
-    if (name) name.textContent = item.name || 'Untitled';
+    $('#actionInfo').hidden = Boolean(state.current);
+    $('#actionDownload').hidden = inTrash;
+    if (name) {
+      name.textContent = item.name || 'Tanpa nama';
+      name.title = name.textContent;
+    }
     if (meta) {
       meta.textContent =
         kindLabel(item.kind) +
         ' · ' +
         formatSize(Number(item.size) || 0) +
-        (item.deletedAt ? ' · in trash' : '');
+        (item.deletedAt ? ' · di Sampah' : '');
     }
     if (notes) {
       notes.value = item.notes || '';
@@ -2004,21 +1828,28 @@
       tags.disabled = inTrash;
     }
     if (pin) {
-      pin.textContent = item.pinned ? 'Unpin' : 'Pin';
+      pin.textContent = item.pinned ? 'Hapus dari Favorit' : 'Favoritkan';
       pin.hidden = inTrash;
     }
     if (rename) rename.hidden = inTrash;
     if (trash) {
-      trash.hidden = inTrash;
-      trash.textContent = 'Trash';
+      trash.hidden = inTrash && state.kind !== 'trash';
+      trash.textContent = inTrash ? 'Hapus permanen' : 'Ke Sampah';
     }
     if (restore) restore.hidden = !inTrash;
     if (save) save.hidden = inTrash;
-    openModal($('#actionModal'));
-    setTimeout(function () {
-      const first = inTrash ? restore : notes;
-      if (first) first.focus();
-    }, 40);
+    const overlay = $('#actionModal');
+    overlay.classList.toggle('is-context', Boolean(position));
+    const menu = $('.action-sheet', overlay);
+    menu.style.left = '';
+    menu.style.top = '';
+    openModal(overlay);
+    if (position) {
+      overlay._opener = position.opener;
+      menu.style.left = Math.max(8, Math.min(position.x, innerWidth - menu.offsetWidth - 8)) + 'px';
+      menu.style.top = Math.max(8, Math.min(position.y, innerHeight - menu.offsetHeight - 8)) + 'px';
+    }
+    $('#actionClose').focus({ preventScroll: true });
   }
 
   function saveActionDetails() {
@@ -2032,23 +1863,31 @@
     const button = $('#actionSave');
     if (button) {
       button.disabled = true;
-      button.textContent = 'Saving...';
+      button.textContent = 'Menyimpan…';
     }
-    Promise.all([
+    const previousTags = item.tags;
+    item.tags = tags;
+    render();
+    Promise.allSettled([
       api('/api/files/' + item.id, { method: 'PATCH', body: { notes: notes } }),
       api('/api/files/' + item.id + '/tags', { method: 'PATCH', body: { tags: tags } }),
     ])
-      .then(function () {
-        item.notes = notes;
-        item.tags = tags;
+      .then(function ([notesResult, tagResult]) {
+        if (notesResult.status === 'fulfilled') item.notes = notes;
+        item.tags = tagResult.status === 'fulfilled' ? (tagResult.value.tags || tags) : previousTags;
+        if (notesResult.status === 'rejected' || tagResult.status === 'rejected') {
+          render();
+          loadTagCloud(true);
+          throw notesResult.reason || tagResult.reason;
+        }
         if (state.current && state.current.id === item.id) {
           state.current.notes = notes;
-          state.current.tags = tags;
+          state.current.tags = item.tags;
         }
         closeActionSheet();
         render();
         loadTagCloud(true);
-        toast('File details saved', 'success');
+        toast('Info file disimpan', 'success');
       })
       .catch(function (err) {
         const error = $('#actionError');
@@ -2060,12 +1899,70 @@
       .then(function () {
         if (button) {
           button.disabled = false;
-          button.textContent = 'Save';
+          button.textContent = 'Simpan';
         }
       });
   }
 
   // -- Upload ------------------------------------------------
+
+
+  function bindUploadDrop() {
+    const overlay = $('#dropZone');
+    let depth = 0;
+    const hasFiles = event => Array.from(event.dataTransfer?.types || []).includes('Files');
+    const reset = () => { overlay.hidden = true; depth = 0; };
+    window.addEventListener('dragenter', function (event) {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      depth += 1;
+      if (!document.querySelector('dialog[open],.modal-backdrop.is-open,.lightbox.is-open')) overlay.hidden = false;
+    });
+    window.addEventListener('dragover', function (event) {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = overlay.hidden ? 'none' : 'copy';
+    });
+    window.addEventListener('dragleave', function (event) {
+      if (!hasFiles(event)) return;
+      depth = Math.max(0, depth - 1);
+      if (!depth) reset();
+    });
+    window.addEventListener('drop', function (event) {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      if (!overlay.hidden && !state.locking) enqueueUploadFiles(event.dataTransfer.files);
+      reset();
+    });
+    window.addEventListener('blur', reset);
+    const progress = $('#uploadProgress');
+    const minimize = $('#uploadMinimize');
+    minimize.addEventListener('click', function () {
+      const collapsed = progress.classList.toggle('is-minimized');
+      minimize.setAttribute('aria-pressed', String(collapsed));
+      minimize.setAttribute('aria-label', collapsed ? 'Buka progres unggah' : 'Ciutkan progres unggah');
+    });
+  }
+
+  function uploadRow(file) {
+    const row = document.createElement('li');
+    const name = document.createElement('span');
+    const status = document.createElement('span');
+    const retry = document.createElement('button');
+    name.textContent = file.name;
+    name.title = file.name;
+    status.textContent = 'Menyiapkan';
+    retry.type = 'button';
+    retry.className = 'btn-secondary';
+    retry.textContent = 'Coba lagi';
+    retry.hidden = true;
+    retry.addEventListener('click', function () {
+      row.remove();
+      enqueueUploadFiles([file]);
+    });
+    row.append(name, status, retry);
+    return { row, status, retry };
+  }
 
   function setProgress(pct, opts) {
     opts = opts || {};
@@ -2078,21 +1975,25 @@
     const labelEl = $('#progressLabel');
     const n = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
 
-    if (box) box.removeAttribute('hidden');
+    clearTimeout(progressHideTimer);
+    if (box) {
+      box.hidden = false;
+      box.classList.toggle('is-finished', Boolean(opts.done));
+    }
     if (fill) fill.style.width = n + '%';
     if (bar) bar.setAttribute('aria-valuenow', String(n));
     if (pctEl) pctEl.textContent = n + '%';
 
     if (labelEl) {
-      if (opts.done) labelEl.textContent = 'DONE';
-      else if (opts.failed && !opts.file) labelEl.textContent = 'FAILED';
-      else labelEl.textContent = 'UPLOADING';
+      if (opts.done) labelEl.textContent = 'Selesai';
+      else if (opts.failed && !opts.file) labelEl.textContent = 'Gagal';
+      else labelEl.textContent = 'Mengunggah';
     }
 
     if (fileEl) {
       if (opts.file) fileEl.textContent = opts.file;
       else if (opts.text) fileEl.textContent = opts.text;
-      else if (opts.done) fileEl.textContent = opts.text || 'Upload complete';
+      else if (opts.done) fileEl.textContent = opts.text || 'Unggah selesai';
     }
     if (countEl) {
       if (opts.current != null && opts.total != null) {
@@ -2105,8 +2006,11 @@
     }
   }
 
+  let progressHideTimer;
   function hideProgressSoon() {
-    setTimeout(function () {
+    clearTimeout(progressHideTimer);
+    progressHideTimer = setTimeout(function () {
+      $('#uploadFiles').replaceChildren();
       const box = $('#uploadProgress');
       if (box) box.setAttribute('hidden', '');
       const fill = $('#progressFill');
@@ -2126,7 +2030,7 @@
   const CHUNK_SIZE_FALLBACK = 8 * 1024 * 1024;
   const CHUNK_RETRIES = 6;
   const CHUNK_CONCURRENCY_MIN = 2;
-  // 1 vCPU / 1GB VPS: four 6MiB buffers fill the tunnel without excess
+  // Four 6MiB buffers fill the tunnel without excess
   // memory, disk, and event-loop contention from six simultaneous requests.
   const CHUNK_CONCURRENCY_MAX = 4;
   const FILE_CONCURRENCY_LARGE = 1; // large files: seal must not fight next upload
@@ -2135,7 +2039,12 @@
   const STALL_MS = 45000; // long stall before abort — CF tunnel can pause briefly
   // Single-shot multipart is faster than many chunks for medium files (CF free ≤100MB body).
   const DIRECT_UPLOAD_MAX = 32 * 1024 * 1024;
-  const UPLOAD_RESUME_KEY = 'vraxtal_vault_upload_resume' + drivePrefix;
+  const uploadResume = new Map();
+  // Metadata saved by earlier versions is discarded on entry.
+  try {
+    Object.keys(sessionStorage).filter(key => key.startsWith('vraxtal_vault_upload_resume'))
+      .forEach(key => sessionStorage.removeItem(key));
+  } catch { /* Storage can be disabled. */ }
   const ADAPT_KEY = 'vraxtal_vault_upload_adapt_v2';
 
   /** Live throughput / concurrency tuner (persisted lightly across files in session). */
@@ -2244,44 +2153,17 @@
     });
   }
 
-  function resumeMapLoad() {
-    try {
-      const raw = storageGet('sessionStorage', UPLOAD_RESUME_KEY, '');
-      if (!raw) return {};
-      const o = JSON.parse(raw);
-      return o && typeof o === 'object' ? o : {};
-    } catch (e) {
-      return {};
-    }
-  }
-
-  function resumeMapSave(map) {
-    storageSet('sessionStorage', UPLOAD_RESUME_KEY, JSON.stringify(map));
-  }
-
-  function resumeGet(key) {
-    const m = resumeMapLoad();
-    return m[key] || null;
-  }
+  function resumeGet(key) { return uploadResume.get(key) || null; }
 
   function resumeSet(key, uploadId) {
-    const m = resumeMapLoad();
-    m[key] = { uploadId: uploadId, at: Date.now() };
-    // prune entries older than 6h
     const cutoff = Date.now() - 6 * 60 * 60 * 1000;
-    Object.keys(m).forEach(function (k) {
-      if (!m[k] || !m[k].at || m[k].at < cutoff) delete m[k];
-    });
-    resumeMapSave(m);
+    for (const [fingerprint, entry] of uploadResume) {
+      if (entry.at < cutoff) uploadResume.delete(fingerprint);
+    }
+    uploadResume.set(key, { uploadId: uploadId, at: Date.now() });
   }
 
-  function resumeClear(key) {
-    const m = resumeMapLoad();
-    if (m[key]) {
-      delete m[key];
-      resumeMapSave(m);
-    }
-  }
+  function resumeClear(key) { uploadResume.delete(key); }
 
   function uploadCancelError() {
     const err = makeRequestError('Upload dibatalkan', 499);
@@ -2302,8 +2184,8 @@
     state.uploadPaused = !!paused;
     const button = $('#uploadPause');
     const label = $('#progressLabel');
-    if (button) button.textContent = state.uploadPaused ? 'Resume' : 'Pause';
-    if (label) label.textContent = state.uploadPaused ? 'PAUSED' : 'UPLOADING';
+    if (button) button.textContent = state.uploadPaused ? 'Lanjutkan' : 'Jeda';
+    if (label) label.textContent = state.uploadPaused ? 'PAUSED' : 'Mengunggah';
     if (!state.uploadPaused) {
       const waiters = state.uploadWaiters.splice(0);
       waiters.forEach(function (waiter) { waiter.resolve(); });
@@ -2886,15 +2768,18 @@
     }, 0);
     let doneFiles = 0;
     let failed = 0;
+    const rows = files.map(uploadRow);
+    $$('#uploadFiles li:not([data-status="failed"])').forEach(row => row.remove());
+    $('#uploadFiles').append(...rows.map(entry => entry.row));
 
     state.uploadCancelled = false;
     state.uploadPaused = false;
     state.uploading = true;
     const pauseButton = $('#uploadPause');
-    if (pauseButton) pauseButton.textContent = 'Pause';
+    if (pauseButton) pauseButton.textContent = 'Jeda';
     document.body.classList.add('uploading');
     setProgress(1, {
-      text: 'Starting...',
+      text: 'Menyiapkan…',
       current: 0,
       total: files.length,
     });
@@ -2947,8 +2832,12 @@
         nextIdx += 1;
         if (i >= files.length) return;
         const file = files[i];
+        const entry = rows[i];
         const onProg = function (loadedInFile, _total, speed, conc) {
           fileLoaded[i] = Math.min(file.size, loadedInFile);
+          const percent = Math.min(99, Math.floor(fileLoaded[i] / file.size * 100));
+          const status = 'Mengunggah ' + percent + '%';
+          if (entry.status.textContent !== status) entry.status.textContent = status;
           refreshOverall(file.name, i, speed, conc);
         };
         try {
@@ -2965,6 +2854,7 @@
               onProg(loaded);
             });
           fileLoaded[i] = file.size;
+          entry.status.textContent = 'Selesai';
           doneFiles += 1;
           finishedCount += 1;
           refreshOverall(file.name, i, uploadAdapter.formatSpeed(), uploadAdapter.concurrency);
@@ -2972,6 +2862,9 @@
         } catch (err) {
           if (err && err.cancelled) return;
           failed += 1;
+          entry.row.dataset.status = 'failed';
+          entry.status.textContent = 'Gagal';
+          entry.retry.hidden = false;
           finishedCount += 1;
           uploadAdapter.noteFail();
           toast((file.name || 'File') + ': ' + (err.message || 'gagal'), '');
@@ -2993,18 +2886,18 @@
     }
     setProgress(100, {
       done: true,
-      text: doneFiles + ' uploaded' + (failed ? ' . ' + failed + ' failed' : ''),
+      text: doneFiles + ' selesai' + (failed ? ' · ' + failed + ' gagal' : ''),
       countText: doneFiles + '/' + files.length,
     });
     if (doneFiles) {
       toast(
-        'Uploaded ' + doneFiles + ' file(s)' + (failed ? ' . ' + failed + ' failed' : ''),
+        doneFiles + ' file diunggah' + (failed ? ' · ' + failed + ' gagal' : ''),
         'success'
       );
       Promise.all([loadFiles(), loadTagCloud(true), loadStorage(true), loadVaultStats(true)]).catch(
         function (err) { toast(err.message); }
       );
-    } else if (failed) toast('All uploads failed', '');
+    } else if (failed) toast('Semua unggahan gagal', '');
     const input = $('#fileInput');
     if (input) input.value = '';
     hideProgressSoon();
@@ -3024,6 +2917,15 @@
       const okBtn = $('#confirmOk');
       const cancelBtn = $('#confirmCancel');
       const closeBtn = $('#confirmClose');
+      const typing = $('#confirmTyping');
+      const input = $('#confirmInput');
+      const required = opts.typed || '';
+      input.value = '';
+      typing.hidden = !required;
+      $('#confirmTypingLabel').textContent = required === 'HAPUS' ? 'Ketik HAPUS untuk mengonfirmasi' : 'Ketik nama file untuk mengonfirmasi';
+      function validate() { okBtn.disabled = Boolean(required && input.value !== required); }
+      validate();
+      input.addEventListener('input', validate);
       if (title) title.textContent = opts.title || 'Confirm';
       if (msg) msg.textContent = opts.message || 'Are you sure?';
       if (detail) {
@@ -3045,7 +2947,7 @@
         resolve(!!yes);
       }
       function onOk() {
-        finish(true);
+        if (!okBtn.disabled) finish(true);
       }
       function onCancel() {
         finish(false);
@@ -3057,6 +2959,8 @@
         if (e.key === 'Escape') finish(false);
       }
       function cleanup() {
+        input.removeEventListener('input', validate);
+        input.value = '';
         if (okBtn) okBtn.removeEventListener('click', onOk);
         if (cancelBtn) cancelBtn.removeEventListener('click', onCancel);
         if (closeBtn) closeBtn.removeEventListener('click', onCancel);
@@ -3069,7 +2973,7 @@
       modal.addEventListener('click', onBackdrop);
       document.addEventListener('keydown', onKey);
       openModal(modal);
-      if (okBtn) setTimeout(function () { okBtn.focus(); }, 40);
+      (required ? input : opts.danger === false ? okBtn : cancelBtn).focus();
     });
   }
 
@@ -3330,17 +3234,18 @@
 
     if (state.kind === 'trash') {
       confirmAction({
-        title: 'Delete forever',
-        message: 'Permanently delete this file? This cannot be undone.',
+        title: 'Hapus permanen',
+        message: 'Hapus file ini secara permanen?',
         detail: name,
-        okLabel: 'Delete forever',
+        typed: name,
+        okLabel: 'Hapus permanen',
       }).then(function (ok) {
         if (!ok) return;
         apiWithReauth('/api/files/' + id + '/purge', { method: 'DELETE' })
           .then(function () {
             closeViewer();
-            toast('Permanently deleted', 'success');
-            return loadFiles();
+            toast('File dihapus permanen', 'success');
+            return Promise.all([loadFiles(), loadStorage(true)]);
           })
           .catch(function (err) {
             toast(err.message);
@@ -3350,16 +3255,16 @@
     }
 
     confirmAction({
-      title: 'Move to trash',
-      message: 'Move this file to trash? You can restore it within 30 days.',
+      title: 'Pindahkan ke Sampah',
+      message: 'Pindahkan file ini ke Sampah? File bisa dipulihkan dalam 30 hari.',
       detail: name,
-      okLabel: 'Move to trash',
+      okLabel: 'Pindahkan ke Sampah',
     }).then(function (ok) {
       if (!ok) return;
       api('/api/files/' + id, { method: 'DELETE' })
         .then(function () {
           closeViewer();
-          toast('Moved to trash', 'success');
+          toast('File dipindahkan ke Sampah', 'success', () => restoreFile(id));
           return loadFiles();
         })
         .catch(function (err) {
@@ -3372,7 +3277,7 @@
     if (!id) return;
     api('/api/files/' + id + '/restore', { method: 'POST' })
       .then(function () {
-        toast('Restored', 'success');
+        toast('File dipulihkan', 'success');
         return loadFiles();
       })
       .catch(function (err) {
@@ -3384,6 +3289,7 @@
 
   function openModal(el) {
     if (!el) return;
+    if (!el.classList.contains('is-open')) el._opener = document.activeElement;
     el.removeAttribute('hidden');
     el.classList.add('is-open');
     el.setAttribute('aria-hidden', 'false');
@@ -3411,55 +3317,16 @@
       return m.classList.contains('is-open');
     });
     if (!stillOpen) document.body.style.overflow = '';
-  }
-
-  function saveTagsForCurrent() {
-    if (!state.current || state.kind === 'trash') return;
-    const raw = (($('#tagInput') || {}).value || '').trim();
-    const tags = raw
-      ? raw
-          .split(/[,;#]+/)
-          .map(function (s) {
-            return s.trim().toLowerCase();
-          })
-          .filter(Boolean)
-      : [];
-    api('/api/files/' + state.current.id + '/tags', {
-      method: 'PATCH',
-      body: { tags: tags },
-    })
-      .then(function (data) {
-        state.current.tags = data.tags || tags;
-        const item = state.items.find(function (i) {
-          return i.id === state.current.id;
-        });
-        if (item) item.tags = state.current.tags;
-        const tagsEl = $('#lightboxTags');
-        if (tagsEl) {
-          tagsEl.innerHTML = (state.current.tags || [])
-            .map(function (t) {
-              return (
-                '<button type="button" class="tag-chip" data-action="filter-tag" data-tag="' +
-                escapeHtml(t) +
-                '">' +
-                escapeHtml(t) +
-                '</button>'
-              );
-            })
-            .join('');
-        }
-        toast('Tags saved', 'success');
-        loadTagCloud();
-        render();
-      })
-      .catch(function (e) {
-        toast(e.message);
-      });
+    const opener = el._opener;
+    delete el._opener;
+    if (opener?.isConnected && opener.getClientRects().length) opener.focus({ preventScroll: true });
   }
 
   // Main library kinds (trash is separate — not in swipe chain)
   const KIND_SWIPE_ORDER = ['all', 'photo', 'video', 'document'];
   let kindPaneGeneration = 0;
+  let kindPaneAbort = null;
+  let queuedKindChain = -1;
   const kindPaneCache = {};
 
   function kindPaneKey(kind) {
@@ -3468,6 +3335,7 @@
       state.query,
       state.pinnedOnly ? '1' : '0',
       state.tagFilter,
+      state.smartFilter,
       state.sort || 'newest',
       String(state.limit),
     ].join('\u001f');
@@ -3475,6 +3343,8 @@
 
   function invalidateKindPaneCache() {
     kindPaneGeneration += 1;
+    if (kindPaneAbort) kindPaneAbort.abort();
+    kindPaneAbort = null;
     Object.keys(kindPaneCache).forEach(function (key) { delete kindPaneCache[key]; });
     ['#libraryPanePrev', '#libraryPaneNext'].forEach(function (sel) {
       const pane = $(sel);
@@ -3485,40 +3355,25 @@
     });
   }
 
-  function kindPaneHtml(kind, items) {
-    const media = items.filter(function (item) {
-      const mk = itemMediaKind(item);
-      return mk === 'photo' || mk === 'video';
-    });
-    const docs = items.filter(function (item) { return item.kind === 'document'; });
-    if (!items.length) {
-      return (
-        '<div class="empty-state"><h2>' +
-        (kind === 'photo' ? 'NO PHOTOS' : kind === 'video' ? 'NO VIDEOS' : kind === 'document' ? 'NO DOCUMENTS' : 'VAULT EMPTY') +
-        '</h2><p>No files in this category.</p></div>'
-      );
-    }
-    if (kind === 'document') return '<div class="doc-list">' + docsHtml(docs) + '</div>';
-    if (kind === 'photo' || kind === 'video') {
-      return '<div class="media-grid">' + mediaHtml(media, 4) + '</div>';
-    }
-    return (
-      (media.length ? '<div class="media-grid">' + mediaHtml(media, 4) + '</div>' : '') +
-      (docs.length ? '<div class="doc-list">' + docsHtml(docs) + '</div>' : '')
-    );
+  function kindPaneHtml(items) {
+    if (!items.length) return '<div class="empty-state">' + icon('folder-open') + '<h2>Belum ada file</h2></div>';
+    if (document.body.dataset.libraryLayout === 'list') return '<div class="doc-list">' + docsHtml(items) + '</div>';
+    return '<div class="media-grid">' + mediaHtml(items, 4) + '</div>';
   }
 
   function paintKindPane(pane, kind, entry, generation) {
     if (!pane || generation !== kindPaneGeneration || state.kind === 'trash') return;
     if (pane.getAttribute('data-kind') !== kind) return;
-    pane.innerHTML = kindPaneHtml(kind, entry.items);
-    pane.setAttribute('data-pane-key', entry.key);
+    const paneKey = entry.key + ':' + document.body.dataset.libraryLayout;
+    if (pane.getAttribute('data-pane-key') === paneKey) return;
+    pane.innerHTML = kindPaneHtml(entry.items);
+    pane.setAttribute('data-pane-key', paneKey);
     bindThumbLoads(pane);
   }
 
   function prefetchKindPane(pane, kind, generation) {
     if (!kind) {
-      if (pane) {
+      if (pane && pane.hasAttribute('data-kind')) {
         pane.innerHTML = '';
         pane.removeAttribute('data-kind');
         pane.removeAttribute('data-pane-key');
@@ -3526,7 +3381,11 @@
       return;
     }
     const key = kindPaneKey(kind);
-    if (pane) pane.setAttribute('data-kind', kind);
+    if (pane && pane.getAttribute('data-kind') !== kind) {
+      pane.innerHTML = '';
+      pane.removeAttribute('data-pane-key');
+      pane.setAttribute('data-kind', kind);
+    }
     const cached = kindPaneCache[key];
     if (cached && cached.items) {
       if (pane) paintKindPane(pane, kind, cached, generation);
@@ -3543,7 +3402,8 @@
 
     const entry = { key: key, items: null, total: 0, promise: null };
     kindPaneCache[key] = entry;
-    entry.promise = api(fileListPath(kind, 0), { timeout: 20000 })
+    if (!kindPaneAbort && typeof AbortController !== 'undefined') kindPaneAbort = new AbortController();
+    entry.promise = api(fileListPath(kind, 0), { signal: kindPaneAbort ? kindPaneAbort.signal : undefined })
       .then(function (data) {
         entry.items = data.items || [];
         entry.total = data.total != null ? data.total : entry.items.length;
@@ -3551,10 +3411,9 @@
         paintKindPane(pane, kind, entry, generation);
         return entry;
       })
-      .catch(function (err) {
+      .catch(function () {
         entry.promise = null;
         if (kindPaneCache[key] === entry) delete kindPaneCache[key];
-        if (pane && !isAbortErr(err)) pane.innerHTML = '';
         return null;
       });
   }
@@ -3691,12 +3550,26 @@
     const generation = kindPaneGeneration;
     prefetchKindPane(prevPane, prevKind, generation);
     prefetchKindPane(nextPane, nextKind, generation);
-    // Warm the whole swipe chain once, not only the immediate neighbor. This
-    // keeps rapid Photo → Video → Docs swipes continuous as well.
-    KIND_SWIPE_ORDER.forEach(function (kind) {
-      if (kind !== state.kind && kind !== prevKind && kind !== nextKind) {
-        prefetchKindPane(null, kind, generation);
-      }
+  }
+
+  function queueLibraryPeeks() {
+    if (!window.matchMedia || !window.matchMedia('(any-pointer: coarse)').matches) return;
+    const generation = kindPaneGeneration;
+    requestAnimationFrame(function () {
+      if (generation !== kindPaneGeneration || state.kind === 'trash') return;
+      updateLibraryPeeks();
+      if (queuedKindChain === generation || state.query || state.pinnedOnly || state.tagFilter) return;
+      queuedKindChain = generation;
+      const warmChain = function () {
+        if (generation !== kindPaneGeneration || state.kind === 'trash') return;
+        KIND_SWIPE_ORDER.forEach(function (kind) {
+          if (kind !== state.kind && !kindPaneCache[kindPaneKey(kind)]) {
+            prefetchKindPane(null, kind, generation);
+          }
+        });
+      };
+      if (window.requestIdleCallback) window.requestIdleCallback(warmChain, { timeout: 1000 });
+      else setTimeout(warmChain, 250);
     });
   }
 
@@ -3711,6 +3584,10 @@
 
   function syncSortUi() {
     const value = state.sort || 'newest';
+    $$('[data-column-sort]').forEach(function (button) {
+      const inverse = { name: 'name_desc', largest: 'smallest', newest: 'oldest' }[button.dataset.columnSort];
+      button.classList.toggle('is-sorted', value === button.dataset.columnSort || value === inverse);
+    });
     const label = $('#sortLabel');
     if (label) label.textContent = SORT_LABELS[value] || SORT_LABELS.newest;
     $$('.sort-option').forEach(function (opt) {
@@ -3800,11 +3677,22 @@
     );
   }
 
-  function syncKindUi(opts) {
-    opts = opts || {};
+  function syncKindUi() {
     const title = $('#workspaceTitle');
-    const titles = { photo: 'Foto Vault', video: 'Video Vault', document: 'Dokumen Vault', trash: 'Sampah' };
-    if (title) title.textContent = titles[state.kind] || (drive ? 'Drive ' + drive[1] : 'Koleksi Vault');
+    const titles = { all: 'Semua file', photo: 'Foto', video: 'Video', document: 'Dokumen', trash: 'Sampah' };
+    const view = state.kind === 'trash' ? 'trash' : state.pinnedOnly ? 'favorites' : state.smartFilter === 'recent' ? 'recent' : 'all';
+    const heading = state.query ? 'Hasil pencarian' : view === 'favorites' ? 'Favorit' : view === 'recent' ? 'Terbaru' : titles[state.kind];
+    if (title) title.textContent = heading;
+    $('#mobilePageTitle').textContent = heading;
+    $('#recentFilter').setAttribute('aria-pressed', String(state.smartFilter === 'recent'));
+    $('#recentFilter').disabled = state.kind === 'trash';
+    $('#breadcrumbTitle').textContent = heading;
+    $$('[data-drive-nav="all"],[data-drive-nav="favorites"],[data-drive-nav="recent"],[data-drive-nav="trash"]').forEach(function (btn) {
+      const active = btn.dataset.driveNav === view;
+      btn.classList.toggle('is-active', active);
+      if (active) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
+    });
     $$('.kind-chip').forEach(function (t) {
       const on = t.getAttribute('data-kind') === state.kind;
       t.classList.toggle('active', on);
@@ -3813,7 +3701,6 @@
     clearKindChipApproach();
     const trashBtn = $('#trashSidebarBtn');
     if (trashBtn) trashBtn.classList.toggle('is-active-tool', state.kind === 'trash');
-    if (!opts.deferPanes) updateLibraryPeeks();
     resetLibraryTrack();
     // Pill after layout paint (chip widths may settle)
     requestAnimationFrame(function () {
@@ -3829,13 +3716,16 @@
     const grid = $('#mediaGrid');
     const list = $('#docList');
     const panel = $('.panel');
+    $('#recentFiles').hidden = true;
     if (panel) panel.classList.remove('kind-slide-next', 'kind-slide-prev');
     [grid, list].forEach(function (el) {
       if (!el) return;
       el.classList.remove('kind-slide-next', 'kind-slide-prev');
     });
     if (grid) {
+      unobserveThumbs(grid);
       grid.classList.remove('hidden');
+      grid.setAttribute('role', 'group');
       grid.innerHTML =
         '<div class="library-pending" aria-busy="true" aria-live="polite">' +
         '<span class="library-pending-dot"></span>' +
@@ -3902,9 +3792,7 @@
       syncSearchUi();
       syncSmartUi();
     }
-    // During a committed swipe, the destination neighbor is still on screen.
-    // Do not recycle it for the next category until main has adopted its data.
-    syncKindUi({ deferPanes: true });
+    syncKindUi();
     updateBulkBar();
     if (opts.closeSidebar && !isDesktopSidebar()) closeSidebar();
 
@@ -3923,7 +3811,8 @@
       if (state.listAbort) {
         try { state.listAbort.abort(); } catch (e) { /* ignore */ }
       }
-      state.listAbort = null;
+      state.listAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      state.loadMoreBlockedUntil = 0;
       state.items = prefetched.items.slice();
       state.total = prefetched.total;
       state.offset = state.items.length;
@@ -3931,7 +3820,7 @@
       updateMeta();
       render();
       resetLibraryTrack();
-      updateLibraryPeeks();
+      queueLibraryPeeks();
       return Promise.resolve();
     }
 
@@ -3956,8 +3845,11 @@
     if (auxRequests.status) return auxRequests.status;
     const request = api('/api/status', { timeout: 12000 })
       .then(function (data) {
-        state.runtimeStatus = data || null;
-        updateServerCenter();
+        $('#driveStatusConnection').textContent = 'Online';
+        $('#driveDot').classList.add('is-online');
+        $('#driveStatusEncryption').textContent = data.encryptionAtRest ? 'Aktif' : 'Tidak terdeteksi';
+        $('#driveStatusMfa').textContent = data.totpEnabled ? 'Aktif' : 'Belum aktif';
+        $('#driveStatusBackup').textContent = data.lastBackupAt ? formatDate(data.lastBackupAt) : 'Tidak tercatat';
         state.counts = data.counts || state.counts;
         const c = state.counts;
         const set = function (id, n) {
@@ -3984,58 +3876,11 @@
             badge.hidden = true;
           }
         }
-        const dot = $('#statEncDot');
-        const lab = $('#statEncLabel');
-        if (dot && lab) {
-          if (data.encryptionUnlocked) {
-            dot.className = 'stat-dot is-ok';
-            lab.textContent = 'Encryption unlocked';
-          } else if (data.encryptionAtRest) {
-            dot.className = 'stat-dot is-warn';
-            lab.textContent = 'Encrypted . locked';
-          } else {
-            dot.className = 'stat-dot is-bad';
-            lab.textContent = 'No encryption key';
-          }
-        }
-        const encryption = $('#workspaceEncryption');
-        const encryptionState = $('#workspaceEncryptionState');
-        const encryptionCard = $('#workspaceServerBtn');
-        if (encryptionCard) encryptionCard.dataset.encrypted = String(Boolean(data.encryptionAtRest));
-        if (encryption && encryptionState) {
-          encryption.textContent = data.encryptionAtRest ? 'AES-256-GCM' : 'Kunci belum siap';
-          encryptionState.textContent = data.encryptionUnlocked
-            ? 'Penyimpanan terenkripsi'
-            : data.encryptionAtRest ? 'Vault terkunci' : 'Buka status server';
-        }
-        // FITUR-03: backup age warning
-        let backupEl = $('#backupAgeWarn');
-        if (!backupEl) {
-          const host = $('#statStatus') || $('#storageAlert') || document.querySelector('.sidebar-footer');
-          if (host) {
-            backupEl = document.createElement('p');
-            backupEl.id = 'backupAgeWarn';
-            backupEl.className = 'storage-alert';
-            backupEl.hidden = true;
-            host.parentNode && host.parentNode.insertBefore(backupEl, host.nextSibling);
-          }
-        }
-        if (backupEl) {
-          if (data.backupWarning) {
-            backupEl.hidden = false;
-            backupEl.textContent = data.lastBackupAt
-              ? 'Backup last: ' +
-                Math.round(data.backupAgeHours || 0) +
-                'h ago — consider running backup'
-              : 'No backup detected on server';
-          } else {
-            backupEl.hidden = true;
-            backupEl.textContent = '';
-          }
-        }
       })
       .catch(function () {
-        /* optional */
+        $('#driveStatusConnection').textContent = 'Status belum tersedia';
+        $('#driveDot').classList.remove('is-online');
+        for (const id of ['#driveStatusEncryption', '#driveStatusMfa', '#driveStatusBackup']) $(id).textContent = '—';
       })
       .finally(function () {
         if (auxRequests.status === request) auxRequests.status = null;
@@ -4044,13 +3889,246 @@
     return request;
   }
 
-  function applyDensity() {
-    // Density toggle removed — always comfortable grid
-    state.density = 'comfortable';
-    document.body.classList.remove('density-compact');
+
+  function setLayoutPreference(grid) {
+    document.body.dataset.libraryLayout = grid ? 'grid' : 'list';
+    $$('[data-layout]').forEach(function (btn) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.layout === document.body.dataset.libraryLayout));
+    });
   }
 
-  function copyPlainText(value) {
+  function bindLibraryLayout() {
+    const key = 'vraxtal_library_layout';
+    setLayoutPreference(storageGet('localStorage', key, 'list') === 'grid');
+    $$('[data-layout]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const view = btn.dataset.layout;
+        if (view === document.body.dataset.libraryLayout) return;
+        setLayoutPreference(view === 'grid');
+        storageSet('localStorage', key, view);
+        if (state.items.length) {
+          render();
+          queueLibraryPeeks();
+        }
+      });
+    });
+  }
+
+  function renderInspector(item) {
+    const content = $('#inspectorBody');
+    const keys = item.deletedAt ? [['Dihapus', formatDate(item.deletedAt)]] : [['Diunggah', formatDate(item.createdAt)]];
+    keys.unshift(['Ukuran', formatSize(item.size)]);
+    content.innerHTML = fileIcon(item) + '<h3>' + escapeHtml(item.name) + '</h3>' +
+      (item.encrypted === false ? '' : '<span class="inspector-badge">' + icon('lock') + ' Terenkripsi AES-256</span>') +
+      '<dl>' + keys.map(function ([key, value]) {
+        return '<div><dt>' + key + '</dt><dd>' + escapeHtml(value) + '</dd></div>';
+      }).join('') + '</dl>' + tagsHtml(item.tags) +
+      (item.notes ? '<p class="inspector-notes">' + escapeHtml(item.notes) + '</p>' : '') +
+      '<div class="inspector-buttons"><button type="button" id="inspectorPreview" class="btn-secondary">Pratinjau</button>' +
+      '<button type="button" id="inspectorActions" class="btn-secondary">Aksi file</button></div>';
+  }
+
+  function showInspector(item, opener) {
+    if (!item) return;
+    const info = $('#fileInspector');
+    state.inspectorId = item.id;
+    info._opener = opener || document.activeElement;
+    renderInspector(item);
+    info.hidden = false;
+    $('#inspectorClose').focus({ preventScroll: true });
+  }
+
+  function closeInspector() {
+    const info = $('#fileInspector');
+    if (info.hidden) return;
+    info.hidden = true;
+    $('#inspectorBody').replaceChildren();
+    state.inspectorId = null;
+    const opener = info._opener;
+    info._opener = null;
+    if (opener?.isConnected) opener.focus({ preventScroll: true });
+    else $('#workspaceTitle').focus({ preventScroll: true });
+  }
+
+  function selectRange(id, range) {
+    const anchor = state.selectionAnchor;
+    const first = state.items.findIndex(item => item.id === anchor);
+    const last = state.items.findIndex(item => item.id === id);
+    if (range && first >= 0 && last >= 0) {
+      ensureSelectMode();
+      state.items.slice(Math.min(first,last), Math.max(first,last) + 1)
+        .forEach(item => { state.selected[item.id] = true; });
+      render();
+    } else {
+      toggleSelect(id);
+      state.selectionAnchor = id;
+    }
+  }
+
+
+  function bindBulkTags() {
+    const dialog = $('#bulkTagDialog');
+    const form = $('#bulkTagForm');
+    const input = $('#bulkTagInput');
+    $('#bulkTags').addEventListener('click', function () {
+      if (!selectedIds().length || state.kind === 'trash') return;
+      input.value = '';
+      dialog.showModal();
+      input.focus();
+    });
+    form.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      const tags = parseTagsInput(input.value);
+      if (!tags.length || state.kind === 'trash') return;
+      const ids = selectedIds();
+      dialog.close();
+      input.value = '';
+      const next = ids.map(itemById).filter(Boolean).map(function (item) {
+        const before = item.tags || [];
+        const merged = Array.from(new Set(before.concat(tags))).slice(0, 20);
+        return { item, before, merged };
+      });
+      await ensureCsrf().catch(function (error) { toast(error.message); });
+      if (!state.csrfToken || state.locking) return;
+      next.forEach(edit => { edit.item.tags = edit.merged; });
+      render();
+      let failures = 0;
+      for (const edit of next) {
+        try {
+          const data = await api('/api/files/' + edit.item.id + '/tags', { method: 'PATCH', body: { tags: edit.merged } });
+          edit.item.tags = data.tags || edit.merged;
+        } catch {
+          edit.item.tags = edit.before;
+          failures += 1;
+        }
+        if (state.locking) return;
+      }
+      render();
+      loadTagCloud(true);
+      toast(failures ? failures + ' file gagal diberi tag' : 'Tag file diperbarui', failures ? '' : 'success');
+    });
+  }
+
+  // The server accepts up to 100 IDs per bulk request.
+  async function applyBulk(path, ids, reauth = false) {
+    const request = reauth ? apiWithReauth : api;
+    let count = 0;
+    for (let offset = 0; offset < ids.length; offset += 100) {
+      try {
+        const data = await request(path, { method: 'POST', body: { ids: ids.slice(offset, offset + 100) } });
+        count += Number(data.count || 0);
+      } catch (error) {
+        if (count && !state.locking) {
+          await loadFiles().catch(() => {});
+          error.message = count + ' file diproses. ' + error.message;
+        }
+        throw error;
+      }
+    }
+    return { count };
+  }
+
+  function bindWorkspaceControls(panel) {
+    const mobileSearch = $('#mobileSearch');
+    function showMobileSearch() {
+      const header = $('.topbar');
+      const open = header.classList.toggle('search-open');
+      mobileSearch.setAttribute('aria-expanded', String(open));
+      if (open) $('#searchInput').focus();
+    }
+    mobileSearch.addEventListener('click', showMobileSearch);
+    $('#inspectorClose').addEventListener('click', closeInspector);
+    $('#fileInspector').addEventListener('click', function (event) {
+      const item = itemById(state.inspectorId);
+      if (!item) return;
+      if (event.target.closest('#inspectorPreview')) {
+        if (state.selectMode) setSelectMode(false);
+        openViewer(item, event.target);
+      } else if (event.target.closest('#inspectorActions')) openActionSheet(item);
+    });
+
+    const density = $('#densityMode');
+    const densityKey = 'vraxtal_density';
+    density.value = storageGet('localStorage', densityKey, 'comfortable') === 'compact' ? 'compact' : 'comfortable';
+    document.body.dataset.density = density.value;
+    density.addEventListener('change', function () {
+      document.body.dataset.density = density.value;
+      storageSet('localStorage', densityKey, density.value);
+    });
+    $('#showSessions').addEventListener('click', function () {
+      const result = $('#sessionsList');
+      const row = document.createElement('li');
+      result.replaceChildren(row);
+      result.hidden = false;
+      row.textContent = 'Memuat sesi…';
+      api('/api/sessions').then(function (data) {
+        row.textContent = Number(data.activeCount || 0) + ' sesi aktif, termasuk perangkat ini.';
+      }).catch(function () { row.textContent = 'Gagal memuat sesi.'; });
+    });
+    $$('[data-column-sort]').forEach(function (btn) {
+      const direction = { name: 'name_desc', largest: 'smallest', newest: 'oldest' };
+      btn.addEventListener('click', () => {
+        if (state.kind !== 'trash') {
+          const sort = btn.dataset.columnSort;
+          applySortValue(state.sort === sort ? direction[sort] : sort);
+        }
+      });
+    });
+
+    const visibleRows = () => $$('#libraryPaneMain :is(.doc-card,.media-card) [data-action="open"]')
+      .filter(button => button.getClientRects().length > 0);
+    panel.addEventListener('contextmenu', function (event) {
+      const card = event.target.closest('.doc-card,.media-card');
+      if (!card) return;
+      event.preventDefault();
+      if (!window.matchMedia('(pointer: fine)').matches) return;
+      const item = itemById(card.dataset.id);
+      if (item) openActionSheet(item, { x: event.clientX, y: event.clientY, opener: $('[data-action="open"]', card) });
+    });
+    document.addEventListener('keydown', function (event) {
+      const overlay = $$('.modal-backdrop.is-open').at(-1) || $('.lightbox.is-open') ||
+        (state.inspectorId && matchMedia('(width < 768px)').matches ? $('#fileInspector') : null);
+      if (event.key === 'Tab' && !document.querySelector('dialog[open]')) trapFocus(event, overlay);
+      if (event.defaultPrevented || overlay || document.querySelector('dialog[open]') || isEditableTarget(event.target)) return;
+      if (event.key === '/') {
+        event.preventDefault();
+        if (mobileSearch.getClientRects().length && !$('.topbar').classList.contains('search-open')) showMobileSearch();
+        else $('#searchInput').focus();
+      } else if (event.key === '?') {
+        event.preventDefault();
+        $('#shortcutsDialog').showModal();
+      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a' && state.items.length) {
+        event.preventDefault();
+        ensureSelectMode();
+        state.items.forEach(item => { state.selected[item.id] = true; });
+        render();
+      } else if (event.key === 'Delete') {
+        const selected = selectedIds();
+        const focused = event.target.closest('.doc-card,.media-card')?.dataset.id;
+        if (selected.length > 1) $(state.kind === 'trash' ? '#bulkPurge' : '#bulkTrash').click();
+        else if (selected[0] || focused) deleteFile(selected[0] || focused);
+        else return;
+        event.preventDefault();
+      } else if (event.key === 'F2') {
+        const id = event.target.closest('.doc-card,.media-card')?.dataset.id || selectedIds()[0];
+        if (!id || state.kind === 'trash') return;
+        event.preventDefault();
+        renameFile(id);
+      } else if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(event.key) && panel.contains(event.target)) {
+        const rows = visibleRows();
+        const current = event.target.closest('.doc-card,.media-card');
+        const index = rows.findIndex(button => button.dataset.id === current?.dataset.id);
+        if (index < 0) return;
+        const grid = document.body.dataset.libraryLayout === 'grid';
+        const columns = grid ? getComputedStyle($('#mediaGrid')).gridTemplateColumns.split(' ').length : 1;
+        const delta = { ArrowUp: -columns, ArrowDown: columns, ArrowLeft: -1, ArrowRight: 1 }[event.key];
+        event.preventDefault();
+        rows[Math.max(0, Math.min(rows.length - 1, index + delta))]?.focus();
+      }
+    });
+  }
+
+  function copyPlainText(value, root = document.body) {
     const text = String(value || '');
     if (!text) return Promise.reject(new Error('Tidak ada teks untuk disalin'));
     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -4062,7 +4140,7 @@
       field.setAttribute('readonly', '');
       field.style.position = 'fixed';
       field.style.opacity = '0';
-      document.body.appendChild(field);
+      root.appendChild(field);
       field.select();
       try {
         if (!document.execCommand('copy')) throw new Error('Copy ditolak browser');
@@ -4075,54 +4153,35 @@
     });
   }
 
-  function refreshServerCenter() {
-    const service = $('#serverServiceStatus');
-    const error = $('#serverModalError');
-    const button = $('#serverRefreshBtn');
-    if (service) service.textContent = 'Memeriksa...';
-    if (error) {
-      error.hidden = true;
-      error.textContent = '';
-    }
-    if (button) {
-      button.disabled = true;
-      button.textContent = 'Memeriksa...';
-    }
-    return api('/api/ping', { timeout: 8000 })
-      .then(function (ping) {
-        if (!ping || !ping.ok) throw new Error('Service tidak merespons');
-        if (service) service.textContent = 'Online';
-        return Promise.all([loadVaultStats(), loadStorage(true)]);
-      })
-      .then(function () {
-        updateServerCenter();
-        toast('Koneksi server sehat', 'success');
-      })
-      .catch(function (err) {
-        if (service) service.textContent = 'Tidak terhubung';
-        if (error) {
-          error.hidden = false;
-          error.textContent = (err && err.message) || 'Gagal memeriksa server';
-        }
-      })
-      .finally(function () {
-        if (button) {
-          button.disabled = false;
-          button.textContent = 'Tes koneksi';
-        }
-      });
-  }
-
-  function openServerCenter() {
-    const modal = $('#serverModal');
-    if (!modal) return;
-    updateServerCenter();
-    openModal(modal);
-    refreshServerCenter();
+  function clearPrivateUi() {
+    if (state.uploading) cancelUploadBatch();
+    state.uploadQueue.length = 0;
+    uploadResume.clear();
+    state.loadGen += 1;
+    if (state.listAbort) state.listAbort.abort();
+    invalidateKindPaneCache();
+    dismissViewer();
+    closeInspector();
+    closeActionSheet();
+    $('#idleWarning').close();
+    $('#fileInput').value = '';
+    $('#toastText').textContent = '';
+    $('#toastUndo').hidden = true;
+    $('#toastUndo').onclick = null;
+    unobserveThumbs($('#mediaGrid'));
+    for (const selector of ['#mediaGrid','#docList','#tagFilterBar','#tagsCatalog','#recentFileList','#uploadFiles','#inspectorBody']) $(selector).replaceChildren();
+    $('#uploadProgress').hidden = true;
+    state.items = [];
+    state.allTags = [];
   }
 
   function lockCurrentVaultSession() {
-    return api('/api/logout', { method: 'POST', timeout: 8000 })
+    if (state.locking) return;
+    state.locking = true;
+    clearPrivateUi();
+    return (state.csrfToken ? Promise.resolve() : ensureCsrf()).then(function () {
+      return api('/api/logout', { method: 'POST', timeout: 8000 });
+    })
       .catch(function () {})
       .then(function () {
         window.location.replace(loginUrl);
@@ -4132,9 +4191,110 @@
   // -- Events ------------------------------------------------
 
   function onReady() {
-    closeViewer();
+    dismissViewer();
+    window.addEventListener('popstate', syncViewerHistory);
     installMediaDownloadGuards();
-    applyDensity();
+    bindLibraryLayout();
+    bindWorkspaceControls($('.panel'));
+    bindUploadDrop();
+    bindBulkTags();
+    $('#lockVault').addEventListener('click', lockCurrentVaultSession);
+    $('#librarySelectToggle').addEventListener('click', function () {
+      setSelectMode(!state.selectMode);
+    });
+
+    const driveStatus = $('#driveStatus');
+    const searchPalette = $('#searchPalette');
+    const paletteQuery = $('#paletteQuery');
+    const settings = $('#settingsDialog');
+    const tagsDialog = $('#tagsDialog');
+    settings.addEventListener('click', function (event) {
+      if (event.target.closest('[data-menu],[data-drive-nav="status"],#refreshLibBtn,#scrollTopBtn,#emptyTrashSidebarBtn,#logoutAllBtn')) settings.close();
+    }, true);
+    $('#tagsCatalog').addEventListener('click', function (event) {
+      const button = event.target.closest('[data-tag]');
+      if (!button) return;
+      event.stopPropagation();
+      tagsDialog.close();
+      if (state.kind === 'trash') state.kind = 'all';
+      syncKindUi();
+      setTagFilter(button.dataset.tag);
+    });
+
+    function showDriveView(action) {
+      if (action === 'upload') {
+        pickFiles();
+      } else if (action === 'status') {
+        if (!isDesktopSidebar()) closeSidebar();
+        driveStatus.showModal();
+        loadVaultStats();
+        loadStorage();
+      } else if (action === 'account') {
+        if (!isDesktopSidebar()) closeSidebar();
+        settings.showModal();
+      } else if (action === 'tags') {
+        if (!isDesktopSidebar()) closeSidebar();
+        tagsDialog.showModal();
+        loadTagCloud(true).then(renderTagFilter);
+      } else if (action === 'trash') {
+        setKind('trash', { force: true, closeSidebar: true });
+      } else {
+        const favorites = action === 'favorites';
+        const smart = action === 'recent' ? 'recent' : '';
+        const wasFiltered = state.query || state.tagFilter || state.smartFilter !== smart || state.pinnedOnly !== favorites;
+        state.query = '';
+        state.tagFilter = '';
+        state.smartFilter = smart;
+        if (smart) { state.sort = 'newest'; syncSortUi(); }
+        state.pinnedOnly = favorites;
+        if (state.selectMode) setSelectMode(false);
+        syncSearchUi();
+        syncSmartUi();
+        renderTagFilter();
+        setKind('all', { force: Boolean(wasFiltered), closeSidebar: true });
+        if (!isDesktopSidebar()) closeSidebar();
+        window.scrollTo(0, 0);
+      }
+    }
+
+    $$('[data-drive-nav]').forEach(function (btn) {
+      btn.addEventListener('click', function () { showDriveView(btn.dataset.driveNav); });
+    });
+    $$('[data-status-action]', driveStatus).forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        driveStatus.close();
+        if (btn.dataset.statusAction === '2fa') openTotpModal();
+        else openAuditModal();
+      });
+    });
+
+    $('#recentFilter').addEventListener('click', () => setSmartFilter('recent'));
+
+    function openSearchPalette() {
+      if (document.querySelector('dialog[open], .modal-backdrop.is-open, .lightbox.is-open')) return;
+      paletteQuery.value = $('#searchInput').value;
+      searchPalette.showModal();
+      paletteQuery.select();
+    }
+
+    $('#searchPaletteTrigger').addEventListener('click', openSearchPalette);
+    $('#paletteForm').addEventListener('submit', function (event) {
+      event.preventDefault();
+      searchPalette.close();
+      searchFiles(paletteQuery.value);
+    });
+    $$('[data-palette-action]', searchPalette).forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        searchPalette.close();
+        showDriveView(btn.dataset.paletteAction);
+      });
+    });
+    document.addEventListener('keydown', function (event) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        openSearchPalette();
+      }
+    });
 
     // Mark installed PWA (CSS only — no extra scroll listeners / no reload)
     try {
@@ -4150,16 +4310,10 @@
     (function lockPortraitMode() {
       var lockPromise = null;
       function isPhoneLike() {
-        try {
-          if (window.matchMedia('(pointer: fine) and (min-width: 901px)').matches) return false;
-          return (
-            window.matchMedia('(max-width: 900px)').matches ||
-            window.matchMedia('(pointer: coarse)').matches ||
-            Math.min(window.innerWidth, window.innerHeight) <= 520
-          );
-        } catch (e) {
-          return Math.min(window.innerWidth, window.innerHeight) <= 520;
-        }
+        // A resized desktop tab keeps its input capabilities.
+        return typeof window.matchMedia === 'function' &&
+          window.matchMedia('(pointer: coarse)').matches &&
+          !window.matchMedia('(any-pointer: fine)').matches;
       }
       function isLandscape() {
         return window.innerWidth > window.innerHeight;
@@ -4344,7 +4498,7 @@
       input.addEventListener('input', function () {
         if (clear) clear.hidden = !String(input.value || '').trim();
         clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(run, 280);
+        debounceTimer = setTimeout(run, 200);
       });
       input.addEventListener('keydown', function (e) {
         if (e.key === 'Enter') {
@@ -4695,6 +4849,7 @@
           target.closest('.kind-filter') ||
           target.closest('.sort-dropdown') ||
           target.closest('#searchRow') ||
+          target.closest('.recent-file-list') ||
           target.closest('#bulkBar') ||
           target.closest('#uploadProgress') ||
           target.closest('video, iframe, textarea, select')
@@ -4853,7 +5008,6 @@
           lastT = Date.now();
           dragDx = 0;
           velocity = 0;
-          updateLibraryPeeks();
         },
         { passive: true }
       );
@@ -4890,6 +5044,7 @@
               }
               axis = 'h';
               locked = true;
+              updateLibraryPeeks();
             } else {
               return;
             }
@@ -4987,14 +5142,12 @@
         function () {
           resetLibraryTrack();
           layoutKindPill(state.kind, state.kind, 0, { instant: true });
-          updateLibraryPeeks();
         },
         { passive: true }
       );
 
-      // Initial pill + peeks once DOM ready
+      // Initial pill once the layout is ready.
       requestAnimationFrame(function () {
-        updateLibraryPeeks();
         layoutKindPill(state.kind, state.kind, 0, { instant: true });
         resetLibraryTrack();
       });
@@ -5009,7 +5162,7 @@
       });
     }
     bindUpload($('#uploadBtn'));
-    bindUpload($('#uploadBtnSidebar'));
+    $('#uploadBtn').addEventListener('click', () => { $('#newMenu').open = false; });
 
     const bulkClear = $('#bulkClear');
     if (bulkClear) {
@@ -5023,15 +5176,19 @@
         const ids = selectedIds();
         if (!ids.length) return;
         confirmAction({
-          title: 'Move to trash',
+          title: 'Pindahkan ke Sampah',
           message: 'Move ' + ids.length + ' file(s) to trash?',
-          detail: 'Restorable for 30 days.',
-          okLabel: 'Move to trash',
+          detail: 'Bisa dipulihkan dalam 30 hari.',
+          okLabel: 'Pindahkan ke Sampah',
         }).then(function (ok) {
           if (!ok) return;
-          api('/api/files/bulk-trash', { method: 'POST', body: { ids: ids } })
+          applyBulk('/api/files/bulk-trash', ids)
             .then(function (d) {
-              toast('Trashed ' + (d.count || ids.length), 'success');
+              toast(d.count + ' file dipindahkan ke Sampah', 'success', function () {
+                applyBulk('/api/files/bulk-restore', ids)
+                  .then(function () { toast('File dipulihkan', 'success'); return loadFiles(); })
+                  .catch(function (error) { toast(error.message); });
+              });
               state.selected = {};
               setSelectMode(false);
               return loadFiles();
@@ -5047,7 +5204,7 @@
       bulkRestore.addEventListener('click', function () {
         const ids = selectedIds();
         if (!ids.length) return;
-        api('/api/files/bulk-restore', { method: 'POST', body: { ids: ids } })
+        applyBulk('/api/files/bulk-restore', ids)
           .then(function (d) {
             toast('Restored ' + (d.count || ids.length), 'success');
             state.selected = {};
@@ -5065,17 +5222,18 @@
         const ids = selectedIds();
         if (!ids.length) return;
         confirmAction({
-          title: 'Delete forever',
-          message: 'Permanently delete ' + ids.length + ' file(s)? This cannot be undone.',
-          okLabel: 'Delete forever',
+          title: 'Hapus permanen',
+          message: 'Hapus ' + ids.length + ' file secara permanen?',
+          typed: 'HAPUS',
+          okLabel: 'Hapus permanen',
         }).then(function (ok) {
           if (!ok) return;
-          apiWithReauth('/api/files/bulk-purge', { method: 'POST', body: { ids: ids } })
+          applyBulk('/api/files/bulk-purge', ids, true)
             .then(function (d) {
               toast('Purged ' + (d.count || ids.length), 'success');
               state.selected = {};
               setSelectMode(false);
-              return loadFiles();
+              return Promise.all([loadFiles(), loadStorage(true)]);
             })
             .catch(function (e) {
               toast(e.message);
@@ -5083,7 +5241,7 @@
         });
       });
     }
-    // Bulk download = each file directly (no ZIP). Faster on small VPS + no extract on phone.
+    // Bulk download = each file directly (no ZIP). Reduces server work and skips extraction on the phone.
     const bulkDownload = $('#bulkDownload');
     if (bulkDownload) {
       bulkDownload.addEventListener('click', function () {
@@ -5132,15 +5290,16 @@
     if (emptyTrashBtn) {
       emptyTrashBtn.addEventListener('click', function () {
         confirmAction({
-          title: 'Empty trash',
-          message: 'Permanently delete ALL items in trash? This cannot be undone.',
-          okLabel: 'Empty trash',
+          title: 'Kosongkan Sampah',
+          message: 'Hapus semua file di Sampah secara permanen?',
+          typed: 'HAPUS',
+          okLabel: 'Kosongkan Sampah',
         }).then(function (ok) {
           if (!ok) return;
           apiWithReauth('/api/trash/empty', { method: 'POST' })
             .then(function (d) {
               toast('Purged ' + (d.purged || 0), 'success');
-              return loadFiles();
+              return Promise.all([loadFiles(), loadStorage(true)]);
             })
             .catch(function (e) {
               toast(e.message);
@@ -5155,17 +5314,16 @@
 
     // Sidebar settings links
     const sidebar = $('#sidebar');
-    if (sidebar) {
-      sidebar.addEventListener('click', function (e) {
+    if (settings) {
+      settings.addEventListener('click', function (e) {
         const btn = e.target.closest('[data-menu]');
-        if (!btn || !sidebar.contains(btn)) return;
+        if (!btn || !settings.contains(btn)) return;
         e.preventDefault();
         const act = btn.getAttribute('data-menu');
         if (!isDesktopSidebar()) closeSidebar();
         if (act === 'password') openPasswordModal();
         else if (act === '2fa') openTotpModal();
         else if (act === 'audit') openAuditModal();
-        else if (act === 'server') openServerCenter();
       });
     }
 
@@ -5173,56 +5331,6 @@
     if (logoutBtn) {
       logoutBtn.addEventListener('click', lockCurrentVaultSession);
     }
-    const viewerNoteCopy = $('#viewerNoteCopy');
-    if (viewerNoteCopy) {
-      viewerNoteCopy.addEventListener('click', function () {
-        const note = state.current && state.current.notes;
-        copyPlainText(note)
-          .then(function () { toast('Catatan disalin', 'success'); })
-          .catch(function (err) { toast((err && err.message) || 'Gagal menyalin'); });
-      });
-    }
-
-    const serverModal = $('#serverModal');
-    const workspaceServerBtn = $('#workspaceServerBtn');
-    if (workspaceServerBtn) workspaceServerBtn.addEventListener('click', openServerCenter);
-    function closeServerCenter() { closeModal(serverModal); }
-    ['#serverModalClose', '#serverModalCancel'].forEach(function (selector) {
-      const el = $(selector);
-      if (el) el.addEventListener('click', closeServerCenter);
-    });
-    if (serverModal) {
-      serverModal.addEventListener('click', function (e) {
-        if (e.target === serverModal) closeServerCenter();
-      });
-    }
-    const serverRefreshBtn = $('#serverRefreshBtn');
-    if (serverRefreshBtn) serverRefreshBtn.addEventListener('click', refreshServerCenter);
-    $$('.server-guide-tab').forEach(function (tab) {
-      tab.addEventListener('click', function () {
-        const selected = tab.getAttribute('data-server-tab');
-        $$('.server-guide-tab').forEach(function (other) {
-          const active = other === tab;
-          other.classList.toggle('is-active', active);
-          other.setAttribute('aria-selected', active ? 'true' : 'false');
-        });
-        $$('.server-guide-panel').forEach(function (panel) {
-          panel.hidden = panel.getAttribute('data-server-panel') !== selected;
-        });
-      });
-    });
-    $$('.server-copy-btn').forEach(function (button) {
-      button.addEventListener('click', function () {
-        const target = document.getElementById(button.getAttribute('data-copy-target') || '');
-        copyPlainText(target ? target.textContent : '')
-          .then(function () {
-            button.textContent = 'Tersalin';
-            setTimeout(function () { button.textContent = 'Salin'; }, 1400);
-          })
-          .catch(function (err) { toast((err && err.message) || 'Gagal menyalin'); });
-      });
-    });
-
     const logoutAllBtn = $('#logoutAllBtn');
     if (logoutAllBtn) {
       logoutAllBtn.addEventListener('click', function (e) {
@@ -5232,12 +5340,12 @@
         }
         // Show confirm immediately (don't wait on network — avoids "nothing happens" feel)
         confirmAction({
-          title: 'Logout all other sessions',
+          title: 'Cabut semua sesi lain',
           message:
             'Cabut semua sesi di perangkat/browser lain. Tab/perangkat ini tetap login.',
           detail:
             'Sesi yang dicabut harus login ulang. Hanya sesi di perangkat ini yang tetap aktif.',
-          okLabel: 'Logout others',
+          okLabel: 'Cabut sesi lain',
           danger: true,
         })
           .then(function (ok) {
@@ -5336,7 +5444,7 @@
           .then(function () {
             if (submitBtn) {
               submitBtn.disabled = false;
-              submitBtn.textContent = 'Save';
+              submitBtn.textContent = 'Simpan';
             }
           });
       });
@@ -5482,7 +5590,7 @@
           const items = data.items || [];
           if (!list) return;
           if (!items.length) {
-            list.textContent = 'No events yet.';
+            list.textContent = 'Belum ada aktivitas.';
             return;
           }
           list.innerHTML = items
@@ -5518,18 +5626,12 @@
       refreshLibBtn.addEventListener('click', function () {
         Promise.all([loadFiles(), loadVaultStats(), loadStorage()])
           .then(function () {
-            toast('Library refreshed', 'success');
+            toast('Daftar file dimuat ulang', 'success');
           })
           .catch(function (e) {
-            toast(e.message || 'Refresh failed');
+            toast(e.message || 'Gagal memuat ulang');
           });
         if (!isDesktopSidebar()) closeSidebar();
-      });
-    }
-    const trashSidebarBtn = $('#trashSidebarBtn');
-    if (trashSidebarBtn) {
-      trashSidebarBtn.addEventListener('click', function () {
-        setKind('trash', { force: true, closeSidebar: true });
       });
     }
     const emptyTrashSidebarBtn = $('#emptyTrashSidebarBtn');
@@ -5539,15 +5641,15 @@
         if (emptyBtn) emptyBtn.click();
         else {
           confirmAction({
-            title: 'Empty trash',
+            title: 'Kosongkan Sampah',
             message: 'Permanently delete all items in trash?',
-            okLabel: 'Empty trash',
+            okLabel: 'Kosongkan Sampah',
           }).then(function (ok) {
             if (!ok) return;
             api('/api/trash/empty', { method: 'POST' })
               .then(function (d) {
                 toast('Purged ' + (d.count || 0), 'success');
-                return Promise.all([loadFiles(), loadVaultStats()]);
+                return Promise.all([loadFiles(), loadVaultStats(), loadStorage(true)]);
               })
               .catch(function (e) {
                 toast(e.message);
@@ -5650,7 +5752,10 @@
               }
               const id = cardId;
               clearTimer();
-              selectByLongPress(id);
+              state._suppressCardOpen = true;
+              clearTimeout(selectByLongPress._t);
+              selectByLongPress._t = setTimeout(() => { state._suppressCardOpen = false; }, 650);
+              openActionSheet(itemById(id));
             }, LONG_MS);
           },
           { passive: true }
@@ -5760,37 +5865,25 @@
           loadFiles().catch(function (err) { if (!isAbortErr(err)) toast(err.message); });
           return;
         }
-        if (action === 'search-file') {
-          e.preventDefault();
-          const name = target.getAttribute('data-name') || '';
-          if (!name) return;
-          const input = $('#searchInput');
-          if (input) input.value = name;
-          searchFiles(name);
-          if (!isDesktopSidebar()) closeSidebar();
-          return;
-        }
+        if (action === 'inspect' && id) { showInspector(itemById(id), target); return; }
+        if (action === 'select' && id) { selectRange(id, e.shiftKey); return; }
         if (action === 'open' && id) {
           e.preventDefault();
           if (state._suppressCardOpen) return;
-          if (state.selectMode) {
-            toggleSelect(id);
+          if (state.selectMode || e.ctrlKey || e.metaKey || e.shiftKey) {
+            selectRange(id, e.shiftKey);
             return;
           }
           const item = state.items.find(function (i) {
             return i.id === id;
           });
-          if (item) openViewer(item);
+          if (item) openViewer(item, target);
           return;
         }
         if (action === 'actions' && id) {
           e.preventDefault();
           e.stopPropagation();
           if (state._suppressCardOpen) return;
-          if (state.selectMode) {
-            toggleSelect(id);
-            return;
-          }
           const item = itemById(id);
           if (item) openActionSheet(item);
           return;
@@ -5833,34 +5926,29 @@
     }
 
     const lb = $('#lightbox');
-    const closeBtn = $('#lightboxClose');
-    const closeBtn2 = $('#lightboxCloseBtn');
-    const dlBtn = $('#lightboxDownload');
-    const delBtn = $('#lightboxDelete');
-    const docDl = $('#lightboxDocDownload');
-    const actionsBtn = $('#lightboxActionsBtn');
-
-    if (closeBtn) closeBtn.addEventListener('click', function (e) {
-      e.preventDefault();
-      closeViewer();
+    const viewerDetails = $('#viewerDetails');
+    $('#lightboxClose').addEventListener('click', closeViewer);
+    $('#lightboxZoom').addEventListener('click', function () {
+      const zoomed = $('#lightboxImg').classList.toggle('is-zoomed');
+      this.setAttribute('aria-pressed', String(zoomed));
+      this.setAttribute('aria-label', zoomed ? 'Perkecil gambar' : 'Perbesar gambar');
+      this.querySelector('use').setAttribute('href', '/icons/lucide.svg?v=149#' + (zoomed ? 'zoom-out' : 'zoom-in'));
     });
-    if (closeBtn2) closeBtn2.addEventListener('click', function (e) {
-      e.preventDefault();
-      closeViewer();
+    $('#lightboxInfoBtn').addEventListener('click', openViewerDetails);
+    viewerDetails.addEventListener('keydown', function (e) { e.stopPropagation(); });
+    $('#viewerNoteCopy').addEventListener('click', function () {
+      const note = state.current && state.current.notes;
+      const status = $('#viewerNoteStatus');
+      copyPlainText(note, viewerDetails)
+        .then(function () { status.textContent = 'Catatan disalin'; })
+        .catch(function (err) { status.textContent = err.message || 'Gagal menyalin'; });
     });
-    if (dlBtn) dlBtn.addEventListener('click', function (e) {
-      e.preventDefault();
-      if (state.current) window.location.href = apiUrl('/api/files/' + state.current.id + '/download');
+    ['#lightboxDownload', '#lightboxDocDownload'].forEach(function (selector) {
+      $(selector).addEventListener('click', function () {
+        if (state.current) window.location.href = apiUrl('/api/files/' + state.current.id + '/download');
+      });
     });
-    if (docDl) docDl.addEventListener('click', function () {
-      if (state.current) window.location.href = apiUrl('/api/files/' + state.current.id + '/download');
-    });
-    if (delBtn) delBtn.addEventListener('click', function (e) {
-      e.preventDefault();
-      if (state.current) deleteFile(state.current.id);
-    });
-    if (actionsBtn) actionsBtn.addEventListener('click', function (e) {
-      e.preventDefault();
+    $('#lightboxActionsBtn').addEventListener('click', function () {
       if (state.current) openActionSheet(state.current);
     });
     const prevBtn = $('#lightboxPrev');
@@ -5935,14 +6023,6 @@
         function (e) {
           if (!state.current || !canBrowseMedia(state.current)) return;
           if (e.touches.length !== 1) return;
-          // Don't fight video scrubber / controls
-          if (e.target && e.target.closest && e.target.closest('video')) {
-            const tag = (e.target.tagName || '').toUpperCase();
-            // Allow drag on video element itself (not only controls chrome)
-            if (tag !== 'VIDEO' && e.target.closest('.lightbox-meta, .lightbox-top, .lightbox-nav')) {
-              return;
-            }
-          }
           tracking = true;
           locked = false;
           axis = null;
@@ -6080,6 +6160,11 @@
         if (e.target === actionModal) closeActionSheet();
       });
     }
+    $('#actionInfo').addEventListener('click', function () {
+      const item = state.actionItem;
+      closeActionSheet();
+      showInspector(item);
+    });
     const actionSave = $('#actionSave');
     if (actionSave) actionSave.addEventListener('click', saveActionDetails);
     const actionDownload = $('#actionDownload');
@@ -6114,17 +6199,6 @@
       closeActionSheet();
       restoreFile(item.id);
     });
-    const tagSaveBtn = $('#tagSaveBtn');
-    if (tagSaveBtn) tagSaveBtn.addEventListener('click', saveTagsForCurrent);
-    const tagInput = $('#tagInput');
-    if (tagInput) {
-      tagInput.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          saveTagsForCurrent();
-        }
-      });
-    }
     if (lb) {
       lb.addEventListener('click', function (e) {
         if (e.target === lb) closeViewer();
@@ -6140,7 +6214,7 @@
       });
     }
 
-    // Tag filter bar + storage "largest file" search (sidebar is outside .panel)
+    // Tag filter bar
     document.addEventListener('click', function (e) {
       const clearBtn = e.target.closest('[data-action="clear-tag"]');
       if (clearBtn) {
@@ -6155,21 +6229,12 @@
         if (t) setTagFilter(state.tagFilter === t ? '' : t);
         return;
       }
-      const searchFileBtn = e.target.closest('[data-action="search-file"]');
-      if (searchFileBtn) {
-        e.preventDefault();
-        const name = searchFileBtn.getAttribute('data-name') || '';
-        if (!name) return;
-        const input = $('#searchInput');
-        if (input) input.value = name;
-        searchFiles(name);
-        if (!isDesktopSidebar()) closeSidebar();
-      }
     });
 
     document.addEventListener('keydown', function (e) {
       const tag = (e.target && e.target.tagName) || '';
       const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      if (e.defaultPrevented || document.querySelector('dialog[open]')) return;
 
       if (e.key === 'Escape') {
         if ($('#confirmModal') && $('#confirmModal').classList.contains('is-open')) {
@@ -6203,7 +6268,8 @@
           closeViewer();
           return;
         }
-        if ($('#sidebar') && $('#sidebar').classList.contains('is-open')) {
+        if (state.inspectorId) { closeInspector(); return; }
+        if ($('#sidebar').classList.contains('is-open') && !isDesktopSidebar()) {
           closeSidebar();
           return;
         }
@@ -6218,6 +6284,7 @@
       // Arrow browse in lightbox (photo/video only)
       if (
         ($('#lightbox') && $('#lightbox').classList.contains('is-open')) &&
+        state.current && !$('.modal-backdrop.is-open') &&
         !typing
       ) {
         if (e.key === 'ArrowLeft') {
@@ -6231,7 +6298,7 @@
           return;
         }
       }
-      if (typing) return;
+      if (typing || e.ctrlKey || e.metaKey || e.altKey || $('.modal-backdrop.is-open,.lightbox.is-open')) return;
       if (e.key === '1') {
         e.preventDefault();
         setKind('all', { force: true });
@@ -6280,12 +6347,15 @@
       );
     })();
 
-    ensureCsrf()
-      .then(function () {
-        return api('/api/config', { timeout: 10000 }).catch(function () {
-          return null;
-        });
-      })
+    prepareKindSurface();
+    loadFiles().catch(function (err) {
+      if (err.status !== 401) renderLoadError(err);
+    });
+    startIdleWatch();
+    ensureCsrf().catch(function (err) {
+      if (err.status !== 401) toast(err.message);
+    });
+    api('/api/config', { timeout: 10000 })
       .then(function (cfg) {
         if (cfg) {
           if (cfg.idleLogoutMs && Number(cfg.idleLogoutMs) > 0) {
@@ -6306,25 +6376,10 @@
           }
           if (cfg.notesMaxLen) state.config.notesMaxLen = Number(cfg.notesMaxLen);
         }
-        startIdleWatch();
-        // files + stats + storage on first paint (storage was only on 60s timer / after upload)
-        return Promise.all([
-          loadFiles(),
-          loadVaultStats(),
-          loadStorage(true),
-          loadTagCloud(true),
-        ]);
-      })
-      .catch(function (err) {
-        if (err && err.message !== 'Unauthorized') toast(err.message);
-        const text = $('#storageText');
-        if (text) {
-          const t = (text.textContent || '').trim();
-          if (t === 'Loading...' || t === 'Loading…' || t.indexOf('Loading') === 0) {
-            text.textContent = 'Storage unavailable';
-          }
-        }
-      });
+      }).catch(function () { /* defaults remain available */ });
+    loadVaultStats();
+    loadStorage(true);
+    loadTagCloud(true);
     // Refresh storage only while tab is active & not idle (avoids keeping session forever)
     setInterval(function () {
       if (document.visibilityState !== 'visible') return;

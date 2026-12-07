@@ -69,16 +69,6 @@ h1.vault-title {
   letter-spacing: 0;
   text-align: left;
 }
-.login-encryption {
-  width: fit-content;
-  margin-top: 19px;
-  padding: 6px 8px;
-  color: var(--login-mint);
-  background: #14272c;
-  border: 1px solid #35594f;
-  border-radius: 7px;
-  font: 600 .74rem var(--mono);
-}
 .login-console .card {
   display: flex;
   flex-direction: column;
@@ -232,7 +222,6 @@ h1.vault-title {
   h1.vault-title { font-size: clamp(1.9rem, 7.5vw, 2.65rem); }
   .vault-title span { display: inline; }
   .subtitle { margin-top: 7px; font-size: .94rem; }
-  .login-encryption { margin-top: 12px; }
   .code-panel { padding: 20px; }
 }
 @media (prefers-reduced-motion: reduce) {

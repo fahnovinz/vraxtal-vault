@@ -10,6 +10,7 @@ class SqliteSessionStore extends session.Store {
   constructor(options = {}) {
     super(options);
     this.db = options.db;
+    this.username = options.username || 'owner';
     this.ttlMs = options.ttlMs || 24 * 60 * 60 * 1000;
     this.touchIntervalMs = Math.max(
       1000,
@@ -25,12 +26,10 @@ class SqliteSessionStore extends session.Store {
       CREATE INDEX IF NOT EXISTS idx_sessions_expired ON sessions(expired);
     `);
     this._get = this.db.prepare('SELECT sess, expired FROM sessions WHERE sid = ?');
-    this._set = this.db.prepare(
-      `INSERT INTO sessions (sid, sess, expired) VALUES (?, ?, ?)
-       ON CONFLICT(sid) DO UPDATE SET sess=excluded.sess, expired=excluded.expired`
-    );
+    this._insert = this.db.prepare('INSERT INTO sessions (sid, sess, expired) VALUES (?, ?, ?)');
+    this._update = this.db.prepare('UPDATE sessions SET sess = ?, expired = ? WHERE sid = ? AND expired > ?');
     this._destroy = this.db.prepare('DELETE FROM sessions WHERE sid = ?');
-    this._touch = this.db.prepare('UPDATE sessions SET expired = ? WHERE sid = ?');
+    this._touch = this.db.prepare('UPDATE sessions SET expired = ? WHERE sid = ? AND expired > ?');
     this._clear = this.db.prepare('DELETE FROM sessions');
     this._cleanup = this.db.prepare('DELETE FROM sessions WHERE expired <= ?');
     this._activeRows = this.db.prepare('SELECT sess, expired FROM sessions WHERE expired > ?');
@@ -56,7 +55,7 @@ class SqliteSessionStore extends session.Store {
         this._destroy.run(sid);
         return cb(null, null);
       }
-      return cb(null, JSON.parse(row.sess));
+      return cb(null, { ...JSON.parse(row.sess), persistedVaultSession: true });
     } catch (err) {
       return cb(err);
     }
@@ -66,9 +65,19 @@ class SqliteSessionStore extends session.Store {
     try {
       const maxAge =
         sess.cookie && sess.cookie.maxAge != null ? sess.cookie.maxAge : this.ttlMs;
-      const expired = Date.now() + (Number(maxAge) || this.ttlMs);
-      this._set.run(sid, JSON.stringify(sess), expired);
-      this._lastTouch.set(sid, Date.now());
+      const now = Date.now();
+      const expired = now + (Number(maxAge) || this.ttlMs);
+      const { persistedVaultSession, ...data } = sess;
+      const json = JSON.stringify(data);
+      if (persistedVaultSession) {
+        if (!this._update.run(json, expired, sid, now).changes) {
+          throw new Error('Session expired or revoked before save');
+        }
+      } else {
+        this._insert.run(sid, json, expired);
+        sess.persistedVaultSession = true;
+      }
+      this._lastTouch.set(sid, now);
       if (cb) cb(null);
     } catch (err) {
       if (cb) cb(err);
@@ -96,8 +105,7 @@ class SqliteSessionStore extends session.Store {
       const maxAge =
         sess.cookie && sess.cookie.maxAge != null ? sess.cookie.maxAge : this.ttlMs;
       const expired = now + (Number(maxAge) || this.ttlMs);
-      this._touch.run(expired, sid);
-      this._lastTouch.set(sid, now);
+      if (this._touch.run(expired, sid, now).changes) this._lastTouch.set(sid, now);
       if (cb) cb(null);
     } catch (err) {
       if (cb) cb(err);
@@ -147,7 +155,7 @@ class SqliteSessionStore extends session.Store {
           continue;
         }
         const authAt = Number(sess && sess.authAt);
-        if (!sess || sess.user !== 'owner' || sess.keyGeneration !== generation) continue;
+        if (!sess || sess.user !== this.username || sess.keyGeneration !== generation) continue;
         if (!Number.isFinite(authAt) || authAt <= 0) continue;
         if (maxAge > 0 && now - authAt > maxAge) continue;
         count += 1;

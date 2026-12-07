@@ -4,36 +4,42 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="screen-orientation" content="portrait" />
-  <meta name="theme-color" content="#0a0e1a" />
-  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#f6f6f4" />
+  <meta name="color-scheme" content="light dark" />
   <meta name="robots" content="noindex, nofollow" />
-  <meta name="description" content="VRAXTAL VAULT" />
+  <meta name="description" content="VRAXTAL Vault" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="VAULT" />
-  <meta name="application-name" content="VAULT" />
+  <meta name="apple-mobile-web-app-title" content="VRAXTAL Vault" />
+  <meta name="application-name" content="VRAXTAL Vault" />
   <meta name="format-detection" content="telephone=no" />
-  <meta property="og:title" content="VRAXTAL VAULT" />
-  <meta property="og:description" content="VRAXTAL VAULT" />
-  <meta property="og:image" content="/branding/og-image.png?v=135" />
+  <meta property="og:title" content="VRAXTAL Vault" />
+  <meta property="og:description" content="VRAXTAL Vault" />
+  <meta property="og:image" content="/branding/og-image.png?v=149" />
   <meta name="twitter:card" content="summary" />
-  <meta name="twitter:image" content="/branding/og-image.png?v=135" />
-  <title>VRAXTAL VAULT</title>
-  <link rel="icon" type="image/png" sizes="32x32" href="/branding/favicon-32.png?v=135" />
-  <link rel="icon" type="image/png" sizes="16x16" href="/branding/favicon-16.png?v=135" />
-  <link rel="apple-touch-icon" sizes="180x180" href="/branding/apple-touch-icon.png?v=135" />
+  <meta name="twitter:image" content="/branding/og-image.png?v=149" />
+  <title>VRAXTAL Vault</title>
+  <link rel="icon" type="image/svg+xml" href="/branding/favicon.svg?v=149" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/branding/favicon-32.png?v=149" />
+  <link rel="icon" type="image/png" sizes="16x16" href="/branding/favicon-16.png?v=149" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/branding/apple-touch-icon.png?v=149" />
   <link rel="manifest" href="/manifest.json" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link rel="stylesheet" href="/css/login.css?v=135" />
-  <link rel="stylesheet" href="/css/material-login.css?v=135" />
+  <link rel="stylesheet" href="/css/login.css?v=149" />
+  <link rel="stylesheet" href="/css/material-login.css?v=149" />
+  <link rel="stylesheet" href="/css/appearance.css?v=149" />
+  <link rel="preload" href="/fonts/plus-jakarta-sans.woff2?v=149" as="font" type="font/woff2" crossorigin />
+  <link rel="stylesheet" href="/css/tokens.css?v=149" />
+  <link rel="stylesheet" href="/css/base.css?v=149" />
+  <link rel="stylesheet" href="/css/layout.css?v=149" />
+  <link rel="stylesheet" href="/css/components.css?v=149" />
+  <script src="/js/appearance.js?v=149"></script>
 </head>
-<body>
+<body class="vault-login vault-redesign">
   <!-- Phone landscape lock gate -->
   <div class="portrait-lock-gate" id="portraitLockGate" hidden aria-hidden="true" role="dialog" aria-label="Portrait only">
     <div class="portrait-lock-inner">
-      <div class="portrait-lock-icon" aria-hidden="true">📱</div>
+      <div class="portrait-lock-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#smartphone"></use></svg></div>
       <p class="portrait-lock-title">PORTRAIT ONLY</p>
       <p class="portrait-lock-hint">Putar HP ke mode tegak (portrait)</p>
     </div>
@@ -43,12 +49,12 @@
   <div class="pwa-install" id="pwaInstall" hidden>
     <div class="pwa-install-inner">
       <div class="pwa-install-text">
-        <strong id="pwaInstallTitle">Install VAULT</strong>
-        <span id="pwaInstallHint">Pasang di HP biar buka seperti aplikasi</span>
+        <strong id="pwaInstallTitle">Pasang VRAXTAL Vault</strong>
+        <span id="pwaInstallHint">Buka Vault seperti aplikasi.</span>
       </div>
       <div class="pwa-install-actions">
-        <button type="button" class="pwa-install-btn" id="pwaInstallBtn">Install</button>
-        <button type="button" class="pwa-install-dismiss" id="pwaInstallDismiss" aria-label="Tutup">&times;</button>
+        <button type="button" class="pwa-install-btn" id="pwaInstallBtn">Pasang</button>
+        <button type="button" class="pwa-install-dismiss" id="pwaInstallDismiss" aria-label="Tutup"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#x"></use></svg></button>
       </div>
     </div>
   </div>
@@ -56,55 +62,50 @@
   <main class="stage">
     <div class="login-console">
       <section class="login-identity" aria-labelledby="loginTitle">
+        <div class="login-brand">
         <div class="seal" aria-hidden="true">
-        <picture>
-          <source
-            type="image/webp"
-            srcset="/branding/logo-64.webp?v=135 64w, /branding/logo-128.webp?v=135 128w, /branding/logo-256.webp?v=135 256w"
-            sizes="88px"
-          />
-          <img
-            src="/branding/logo-128.png?v=135"
-            srcset="/branding/logo-64.png?v=135 64w, /branding/logo-128.png?v=135 128w, /branding/logo-256.png?v=135 256w"
-            sizes="88px"
-            width="88"
-            height="88"
-            alt=""
-            draggable="false"
-            decoding="async"
-            fetchpriority="high"
-          />
-        </picture>
+        <img src="/branding/vault-mark.svg?v=149" width="56" height="56" alt="" />
         </div>
-        <h1 class="vault-title" id="loginTitle">VRAXTAL <span>VAULT</span></h1>
-        <p class="subtitle">Penyimpanan pribadi terenkripsi.</p>
-        <p class="login-encryption">AES-256-GCM</p>
+        <p class="vault-wordmark" id="loginTitle">VRAXTAL Vault</p>
+        </div>
+        <div class="login-intro">
+          <p><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#shield-check"></use></svg> Penyimpanan pribadi terenkripsi</p>
+        </div>
       </section>
 
       <section class="card" aria-labelledby="signInTitle">
-        <h2 id="signInTitle">Masuk ke Vault</h2>
+        <div class="login-card-head">
+          <h1 id="signInTitle">Masuk ke Vault</h1>
+          <label class="appearance-control" for="appearanceMode">
+            <svg class="appearance-symbol" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#sun"></use></svg>
+            <span class="sr-only">Tema tampilan</span>
+            <select id="appearanceMode"><option value="system">Sistem</option><option value="light">Terang</option><option value="dark">Gelap</option></select>
+          <svg class="appearance-chevron select-chevron" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#chevron-down"></use></svg>
+          </label>
+        </div>
         <form class="login-form" id="login-form" method="post" action="/api/login" autocomplete="on">
         <label for="login-user">Nama pengguna</label>
         <div class="input-wrap login-account-field">
           <input id="login-user" name="username" autocomplete="username" autocapitalize="off"
             spellcheck="false" maxlength="32" required />
         </div>
-        <label for="login-pass">Password</label>
-        <div class="input-wrap">
+        <label for="login-pass">Kata sandi</label>
+        <div class="input-wrap password-wrap">
           <input
             type="password"
             id="login-pass"
             name="password"
             autocomplete="current-password"
             required
-            autofocus
             autocapitalize="off"
             autocorrect="off"
             spellcheck="false"
             maxlength="200"
           />
+          <button type="button" id="loginPasswordVisibility" aria-label="Tampilkan kata sandi" class="password-visibility" aria-controls="login-pass" aria-pressed="false"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><use href="/icons/lucide.svg?v=149#eye"></use></svg></button>
+          <p id="capsLockWarning" class="caps-lock" role="status" hidden>Caps Lock aktif</p>
         </div>
-          <button type="submit" class="btn-auth" id="login-btn">Buka Vault</button>
+          <button type="submit" class="btn-auth" id="login-btn">Masuk</button>
           <div class="status" id="login-error" role="alert" aria-live="polite"></div>
         </form>
         <button type="button" class="code-link" id="show-register" hidden>Buat akun</button>
@@ -159,7 +160,7 @@
 
         <div id="totpCodePanel" class="code-section">
           <label class="code-label" for="login-totp">Kode authenticator</label>
-          <div class="code-input-wrap">
+          <div class="code-input-wrap totp-digits">
             <input
               type="text"
               id="login-totp"
@@ -170,14 +171,14 @@
               autocomplete="one-time-code"
               autocapitalize="off"
               spellcheck="false"
-              placeholder="······"
               aria-describedby="totpModalErr"
             />
+            <div class="totp-cells" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span></div>
           </div>
         </div>
 
         <div id="loginRecoveryWrap" class="code-section" hidden>
-          <label class="code-label" for="login-recovery">RECOVERY CODE</label>
+          <label class="code-label" for="login-recovery">Kode pemulihan</label>
           <div class="code-input-wrap code-input-wrap--recovery">
             <input
               type="text"
@@ -200,12 +201,12 @@
         </div>
 
         <button type="button" class="code-link" id="useRecoveryToggle">
-          Use recovery code instead
+          Gunakan kode pemulihan
         </button>
       </form>
     </div>
   </div>
 
-  <script src="/js/login.js?v=135"></script>
+  <script src="/js/login.js?v=149"></script>
 </body>
 </html>

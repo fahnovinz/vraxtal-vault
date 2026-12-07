@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "VRAXTAL VAULT",
-  "short_name": "VAULT",
-  "description": "Personal encrypted file vault — documents, photos, and video.",
+  "name": "VRAXTAL Vault",
+  "short_name": "VRAXTAL Vault",
+  "description": "Penyimpanan pribadi untuk dokumen, foto, dan video.",
   "lang": "id",
   "dir": "ltr",
   "start_url": "/?source=pwa",
@@ -20,25 +20,25 @@
   },
   "icons": [
     {
-      "src": "/branding/app-icon-192.png?v=135",
+      "src": "/branding/app-icon-192.png?v=149",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/branding/app-icon-512.png?v=135",
+      "src": "/branding/app-icon-512.png?v=149",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/branding/app-icon-192-maskable.png?v=135",
+      "src": "/branding/app-icon-192-maskable.png?v=149",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "maskable"
     },
     {
-      "src": "/branding/app-icon-512-maskable.png?v=135",
+      "src": "/branding/app-icon-512-maskable.png?v=149",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
@@ -46,13 +46,13 @@
   ],
   "shortcuts": [
     {
-      "name": "Open vault",
+      "name": "Buka VRAXTAL Vault",
       "short_name": "Vault",
-      "description": "Open the secure vault",
+      "description": "Buka penyimpanan pribadi",
       "url": "/?source=pwa-shortcut",
       "icons": [
         {
-          "src": "/branding/app-icon-192.png?v=135",
+          "src": "/branding/app-icon-192.png?v=149",
           "sizes": "192x192",
           "type": "image/png"
         }

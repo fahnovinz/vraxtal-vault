@@ -391,7 +391,7 @@ function mountFilesRoutes(app, ctx) {
       }
 
       // Parts + encrypted destination coexist. No full plaintext assembly copy.
-      requireDiskHeadroom(size + Math.ceil(size / fileCrypto.DEFAULT_CHUNK) * 16 + 32);
+      requireDiskHeadroom(size + Math.ceil(size / fileCrypto.DEFAULT_CHUNK) * 16 + fileCrypto.HEADER_SIZE);
       requireQuota(size, 1, uploadId);
       updateReceipt(uploadId, 'processing');
       const ext = path.extname(originalName).toLowerCase() || '';
@@ -809,15 +809,7 @@ function mountFilesRoutes(app, ctx) {
               continue;
             }
             try {
-              if (typeof sealAndCommitUpload === 'function') {
-                await sealAndCommitUpload(stagingFile, destPath);
-              } else {
-                if (!fileCrypto.hasFileKey()) throw new Error('vault key unavailable');
-                if (!fileCrypto.isEncryptedFile(stagingFile)) {
-                  await fileCrypto.encryptFileInPlace(stagingFile);
-                }
-                fs.renameSync(stagingFile, destPath);
-              }
+              await sealAndCommitUpload(stagingFile, destPath);
             } catch (err) {
               console.warn('seal/commit upload failed:', safeName, err.message);
               cleanupPath(stagingFile);
@@ -1281,7 +1273,7 @@ function mountFilesRoutes(app, ctx) {
   app.get('/api/files/:id/download', requireAuth, (req, res) => {
     if (!checkMediaRate(req, res)) return;
     if (!isUuid(req.params.id)) return res.status(400).json({ error: 'ID tidak valid' });
-    const row = getActiveFileRow(req.params.id, 'filename, original_name, mime_type');
+    const row = getActiveFileRow(req.params.id, 'filename, original_name, mime_type, seal_version');
     if (!row) return res.status(404).json({ error: 'File tidak ditemukan' });
     const filePath = vaultFilePath(row.filename);
     if (!filePath || !fs.existsSync(filePath)) {
@@ -1290,7 +1282,7 @@ function mountFilesRoutes(app, ctx) {
     return sendFileWithRange(req, res, filePath, row.mime_type, {
       disposition: 'attachment',
       filename: row.original_name,
-      cache: 'private, no-cache',
+      expectedVersion: row.seal_version,
     });
   });
 
@@ -1303,8 +1295,6 @@ function mountFilesRoutes(app, ctx) {
     maxRangeBytes: 16 * 1024 * 1024,
     yieldEveryBytes: 8 * 1024 * 1024,
   };
-  // UUID-keyed derivatives are immutable for a given id; private browser cache helps grid scroll
-  const derivativeCache = 'private, max-age=604800, immutable';
 
   function resolveMediaKind(row) {
     if (!row) return null;
@@ -1317,7 +1307,7 @@ function mountFilesRoutes(app, ctx) {
   app.get('/api/files/:id/view', requireAuth, (req, res) => {
     if (!checkMediaRate(req, res)) return;
     if (!isUuid(req.params.id)) return res.status(400).json({ error: 'ID tidak valid' });
-    const row = getActiveFileRow(req.params.id, 'filename, original_name, mime_type, kind');
+    const row = getActiveFileRow(req.params.id, 'filename, original_name, mime_type, kind, seal_version');
     if (!row) return res.status(404).json({ error: 'File tidak ditemukan' });
     const filePath = vaultFilePath(row.filename);
     if (!filePath || !fs.existsSync(filePath)) {
@@ -1328,8 +1318,7 @@ function mountFilesRoutes(app, ctx) {
     return sendFileWithRange(req, res, filePath, row.mime_type, {
       disposition: 'inline',
       filename: row.original_name,
-      // short private cache helps scrub/replay within session without disk leak long-term
-      cache: isVideo ? 'private, max-age=600' : 'private, no-store',
+      expectedVersion: row.seal_version,
       ...(isVideo ? videoStreamOpts : {}),
     });
   });
@@ -1337,7 +1326,7 @@ function mountFilesRoutes(app, ctx) {
   app.get('/api/files/:id/preview', requireAuth, async (req, res) => {
     if (!checkMediaRate(req, res)) return;
     if (!isUuid(req.params.id)) return res.status(400).json({ error: 'ID tidak valid' });
-    const row = getActiveFileRow(req.params.id, 'filename, original_name, mime_type, kind');
+    const row = getActiveFileRow(req.params.id, 'filename, original_name, mime_type, kind, seal_version');
     if (!row) return res.status(404).json({ error: 'File tidak ditemukan' });
     const filePath = vaultFilePath(row.filename);
     if (!filePath || !fs.existsSync(filePath)) {
@@ -1349,7 +1338,7 @@ function mountFilesRoutes(app, ctx) {
       return sendFileWithRange(req, res, filePath, row.mime_type, {
         disposition: 'inline',
         filename: row.original_name,
-        cache: 'private, max-age=600',
+        expectedVersion: row.seal_version,
         ...videoStreamOpts,
       });
     }
@@ -1359,19 +1348,19 @@ function mountFilesRoutes(app, ctx) {
     }
 
     try {
+      fileCrypto.getPlainSize(filePath, row.seal_version);
       const out = previewPathFor(req.params.id);
       await ensureImageDerivative(filePath, out, PREVIEW_SIZE, PREVIEW_QUALITY);
       return sendFileWithRange(req, res, out, 'image/jpeg', {
         disposition: 'inline',
         filename: path.basename(row.original_name, path.extname(row.original_name)) + '-preview.jpg',
-        cache: derivativeCache,
       });
     } catch (err) {
       console.warn('Preview gagal, fallback original:', err.message);
       return sendFileWithRange(req, res, filePath, row.mime_type, {
         disposition: 'inline',
         filename: row.original_name,
-        cache: 'private, no-store',
+        expectedVersion: row.seal_version,
       });
     }
   });
@@ -1381,7 +1370,7 @@ function mountFilesRoutes(app, ctx) {
     if (!isUuid(req.params.id)) return res.status(400).json({ error: 'ID tidak valid' });
     const row = db
       .prepare(
-        'SELECT filename, kind, mime_type, original_name FROM files WHERE id = ? AND deleted_at IS NULL'
+        'SELECT filename, kind, mime_type, original_name, seal_version FROM files WHERE id = ? AND deleted_at IS NULL'
       )
       .get(req.params.id);
     if (!row) return res.status(404).json({ error: 'File tidak ditemukan' });
@@ -1397,6 +1386,7 @@ function mountFilesRoutes(app, ctx) {
     }
 
     try {
+      fileCrypto.getPlainSize(filePath, row.seal_version);
       const out = await ensureThumb(
         req.params.id,
         row.kind,
@@ -1410,7 +1400,6 @@ function mountFilesRoutes(app, ctx) {
       return sendFileWithRange(req, res, out, 'image/jpeg', {
         disposition: 'inline',
         filename: `${req.params.id}.jpg`,
-        cache: derivativeCache,
       });
     } catch (err) {
       console.warn('Thumb on-demand gagal:', req.params.id, err.message);
@@ -1451,6 +1440,8 @@ function mountFilesRoutes(app, ctx) {
     audit(getClientIp(req), 'trash', row.original_name || '', id);
     res.json({ ok: true, trashed: true });
   });
+
+  return { requireQuota };
 }
 
 module.exports = { mountFilesRoutes };

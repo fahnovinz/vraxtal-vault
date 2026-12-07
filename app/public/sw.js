@@ -3,16 +3,29 @@
  */
 'use strict';
 
-const APP_VERSION = '135';
+const APP_VERSION = '149';
 const CACHE = 'vraxtal-vault-v' + APP_VERSION;
 
 // Static shell assets - NEVER precache /vault or index.html (session/CSRF)
 const PRECACHE = [
   '/manifest.json',
   '/css/style.css?v=' + APP_VERSION,
+  '/css/tokens.css?v=' + APP_VERSION,
+  '/css/base.css?v=' + APP_VERSION,
+  '/css/layout.css?v=' + APP_VERSION,
+  '/css/components.css?v=' + APP_VERSION,
+  '/js/ui.js?v=' + APP_VERSION,
+  '/fonts/plus-jakarta-sans.woff2?v=' + APP_VERSION,
+  '/fonts/ibm-plex-mono.woff2?v=' + APP_VERSION,
+  '/icons/lucide.svg?v=' + APP_VERSION,
+  '/icons/file-types.svg?v=' + APP_VERSION,
+  '/branding/vault-mark.svg?v=' + APP_VERSION,
+  '/branding/favicon.svg?v=' + APP_VERSION,
   '/css/material.css?v=' + APP_VERSION,
   '/css/login.css?v=' + APP_VERSION,
   '/css/material-login.css?v=' + APP_VERSION,
+  '/css/appearance.css?v=' + APP_VERSION,
+  '/js/appearance.js?v=' + APP_VERSION,
   '/js/vault.js?v=' + APP_VERSION,
   '/js/login.js?v=' + APP_VERSION,
   '/branding/app-icon-192.png?v=' + APP_VERSION,
@@ -57,7 +70,7 @@ self.addEventListener('activate', function (event) {
         return Promise.all(
           keys
             .filter(function (k) {
-              return k !== CACHE;
+              return k.startsWith('vraxtal-vault-v') && k !== CACHE;
             })
             .map(function (k) {
               return caches.delete(k);
@@ -105,7 +118,7 @@ self.addEventListener('fetch', function (event) {
           '<!doctype html><html lang="id"><meta charset="utf-8">' +
             '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">' +
             '<meta name="theme-color" content="#0a0e1a">' +
-            '<title>VRAXTAL VAULT - Offline</title>' +
+            '<title>VRAXTAL Vault · Offline</title>' +
             '<body style="margin:0;min-height:100dvh;display:flex;align-items:center;justify-content:center;' +
             'font-family:ui-monospace,monospace;background:#0a0e1a;color:#c9a227;padding:2rem;text-align:center">' +
             '<div><p style="letter-spacing:0.2em;font-size:14px;margin:0 0 12px">OFFLINE</p>' +
@@ -136,6 +149,9 @@ self.addEventListener('fetch', function (event) {
     return;
   }
 
+  // Only precached public assets may enter Cache Storage.
+  if (!PRECACHE.includes(url.pathname + url.search)) return;
+
   // Versioned assets (?v=) are immutable by convention: cache-first,
   // network only fills misses (saves tunnel RTTs on every page load).
   if (url.search.indexOf('v=') !== -1) {
@@ -156,28 +172,4 @@ self.addEventListener('fetch', function (event) {
     return;
   }
 
-  // Static assets: network first, fall back to cache
-  event.respondWith(
-    fetch(req)
-      .then(function (res) {
-        if (res && res.ok && res.type === 'basic') {
-          const copy = res.clone();
-          caches.open(CACHE).then(function (c) {
-            c.put(req, copy);
-          }).catch(function () {});
-        }
-        return res;
-      })
-      .catch(function () {
-        return caches.match(req).then(function (hit) {
-          return (
-            hit ||
-            new Response('Offline', {
-              status: 503,
-              headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-            })
-          );
-        });
-      })
-  );
 });

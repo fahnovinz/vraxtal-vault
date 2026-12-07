@@ -23,16 +23,10 @@
   var lockPromise = null;
 
   function isPhoneLike() {
-    try {
-      if (window.matchMedia('(pointer: fine) and (min-width: 901px)').matches) return false;
-      return (
-        window.matchMedia('(max-width: 900px)').matches ||
-        window.matchMedia('(pointer: coarse)').matches ||
-        Math.min(window.innerWidth, window.innerHeight) <= 520
-      );
-    } catch (e) {
-      return Math.min(window.innerWidth, window.innerHeight) <= 520;
-    }
+    // A resized desktop tab keeps its input capabilities.
+    return typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: coarse)').matches &&
+      !window.matchMedia('(any-pointer: fine)').matches;
   }
 
   function isLandscape() {
@@ -390,20 +384,20 @@ function setMfaMode(mode) {
   if (loginRecoveryWrap) loginRecoveryWrap.hidden = !useRecoveryMode;
   if (totpSubmit) totpSubmit.hidden = false;
   if (loginTotpLabel) {
-    loginTotpLabel.textContent = useRecoveryMode ? 'Masukkan recovery code' : 'Masukkan kode TOTP 6 digit';
+    loginTotpLabel.textContent = useRecoveryMode ? 'Masukkan kode pemulihan' : 'Masukkan kode TOTP 6 digit';
   }
   if (passkeyHint) {
     if (useRecoveryMode) {
       passkeyHint.hidden = false;
-      passkeyHint.textContent = 'Masukkan recovery code yang disimpan offline.';
+      passkeyHint.textContent = 'Masukkan kode pemulihan yang kamu simpan.';
     } else {
       passkeyHint.hidden = true;
     }
   }
   if (useRecoveryToggle) {
     useRecoveryToggle.textContent = useRecoveryMode
-      ? 'Back to 6-digit code'
-      : 'Use recovery code instead';
+      ? 'Kembali ke kode 6 digit'
+      : 'Gunakan kode pemulihan';
   }
   syncCodeActionsLayout();
 }
@@ -420,6 +414,7 @@ function setRecoveryMode(on) {
     }
   } else if (loginTotp) {
     loginTotp.value = '';
+    loginTotp.dispatchEvent(new Event('vraxtal:otp-reset'));
     try {
       loginTotp.focus({ preventScroll: true });
     } catch (_) {
@@ -564,7 +559,10 @@ function openTotpModal(opts) {
   opts = opts || {};
   if (!totpModal) return;
   setTotpErr(opts.error || '');
-  if (loginTotp) loginTotp.value = '';
+  if (loginTotp) {
+    loginTotp.value = '';
+    loginTotp.dispatchEvent(new Event('vraxtal:otp-reset'));
+  }
   if (loginRecovery) loginRecovery.value = '';
   pendingPasskeyOptions = null;
   setRecoveryMode(false);
@@ -612,7 +610,10 @@ function closeTotpModal() {
     window.scrollTo(0, y);
   } catch (_) {}
   setTotpErr('');
-  if (loginTotp) loginTotp.value = '';
+  if (loginTotp) {
+    loginTotp.value = '';
+    loginTotp.dispatchEvent(new Event('vraxtal:otp-reset'));
+  }
   pendingPassword = '';
   pendingPasskeyOptions = null;
 }
@@ -714,7 +715,7 @@ async function runPasskeyLogin() {
     if (!res.ok || !data.ok) {
       closeTotpModal();
       setStatus('WRONG CREDENTIALS', 'error');
-      setLoading(false, 'Buka Vault');
+      setLoading(false, 'Masuk');
       return;
     }
     if (totpModal) {
@@ -821,12 +822,12 @@ async function onAccessGranted(data) {
     if (isStandalone() || wasDismissed()) return;
 
     if (mode === 'ios') {
-      if (title) title.textContent = 'Add to Home Screen';
-      if (hint) hint.textContent = 'Safari → Share → Add to Home Screen';
+      if (title) title.textContent = 'Pasang VRAXTAL Vault';
+      if (hint) hint.textContent = 'Safari → Bagikan → Tambah ke Layar Utama';
       btn.hidden = true;
     } else {
-      if (title) title.textContent = 'Install VAULT';
-      if (hint) hint.textContent = 'Pasang di HP biar buka seperti aplikasi';
+      if (title) title.textContent = 'Pasang VRAXTAL Vault';
+      if (hint) hint.textContent = 'Buka Vault seperti aplikasi.';
       btn.hidden = false;
     }
     bar.hidden = false;
@@ -900,7 +901,7 @@ if (loginForm) {
 
       if (res.status === 429) {
         setStatus(data.error || 'LOCKOUT - TRY AGAIN LATER', 'error');
-        setLoading(false, 'Buka Vault');
+        setLoading(false, 'Masuk');
         return;
       }
 
@@ -908,7 +909,7 @@ if (loginForm) {
       if (data.needTotp && !data.ok) {
         pendingPassword = pass;
         setStatus('SECOND FACTOR REQUIRED', null);
-        setLoading(false, 'Buka Vault');
+        setLoading(false, 'Masuk');
         openTotpModal({
           needTotp: true,
           error: data.error === 'Kode 2FA salah' ? 'INVALID' : '',
@@ -923,7 +924,7 @@ if (loginForm) {
           loginPass.focus();
         }
         closeTotpModal();
-        setLoading(false, 'Buka Vault');
+        setLoading(false, 'Masuk');
         return;
       }
 
@@ -931,7 +932,7 @@ if (loginForm) {
     } catch (err) {
       clearTimeout(phaseTimer);
       setStatus('CHANNEL ERROR - RETRY', 'error');
-      setLoading(false, 'Buka Vault');
+      setLoading(false, 'Masuk');
     }
   });
 }
@@ -996,6 +997,7 @@ if (totpForm) {
           loginRecovery.focus();
         } else if (loginTotp) {
           loginTotp.value = '';
+          loginTotp.dispatchEvent(new Event('vraxtal:otp-reset'));
           loginTotp.focus();
         }
         if (totpSubmit) {
@@ -1008,7 +1010,7 @@ if (totpForm) {
       if (!res.ok || !data.ok) {
         closeTotpModal();
         setStatus('WRONG CREDENTIALS', 'error');
-        setLoading(false, 'Buka Vault');
+        setLoading(false, 'Masuk');
         if (loginPass) {
           loginPass.value = '';
           loginPass.focus();
@@ -1035,7 +1037,7 @@ if (totpCancel) {
   totpCancel.addEventListener('click', function () {
     closeTotpModal();
     setStatus('', null);
-    setLoading(false, 'Buka Vault');
+    setLoading(false, 'Masuk');
     if (loginPass) loginPass.focus();
   });
 }

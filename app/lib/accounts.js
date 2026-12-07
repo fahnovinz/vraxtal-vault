@@ -8,7 +8,7 @@ const bcrypt = require('bcryptjs');
 const Database = require('better-sqlite3');
 const express = require('express');
 const { wrapDataKey } = require('../key-wrap');
-const { safeEqualStr } = require('./security');
+const { safeEqualStr, ipNetworkKey: networkFor, clientIpFromRequest, createAuthQueue } = require('./security');
 
 const USERNAME = /^[a-z0-9][a-z0-9_-]{2,31}$/;
 const ACCOUNT_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -17,21 +17,10 @@ const DEVICE_COOKIE = 'brankas.registration';
 const YEAR_MS = 365 * 24 * 60 * 60 * 1000;
 const WINDOW_MS = 15 * 60 * 1000;
 const QUOTA_BYTES = 256 * 1024 * 1024;
-
-function networkFor(ip) {
-  if (net.isIPv4(ip)) return `4:${ip}`;
-  if (!net.isIPv6(ip) || ip.includes('%')) return null;
-  const canonical = new URL(`http://[${ip}]/`).hostname.slice(1, -1);
-  const [left, right] = canonical.split('::');
-  const head = left ? left.split(':') : [];
-  const tail = right ? right.split(':') : [];
-  const words = right === undefined ? head : [...head, ...Array(8 - head.length - tail.length).fill('0'), ...tail];
-  if (words.slice(0, 6).join(':') === '0:0:0:0:0:ffff') {
-    const hex = words.slice(6).map((word) => word.padStart(4, '0')).join('');
-    return `4:${hex.match(/../g).map((byte) => parseInt(byte, 16)).join('.')}`;
-  }
-  return `6:${words.slice(0, 4).join(':')}/64`;
-}
+// Unknown usernames: same per-network budget as a real account (8 / 15 min),
+// plus a global cap on the dummy hashing they cost.
+const UNKNOWN_LOGIN_MAX = 8;
+const UNKNOWN_LOGIN_GLOBAL_MAX = 400;
 
 function syncDirectory(dir) {
   if (process.platform === 'win32') return;
@@ -47,16 +36,32 @@ function mountAccounts(app, { dataDir, createVaultApp, getOwnerApp, ownerUsernam
   const origin = new URL(process.env.VAULT_REGISTRATION_ORIGIN || 'https://vault.vraxtal.site');
   const siteKey = process.env.VAULT_TURNSTILE_SITE_KEY || '';
   const turnstileSecret = process.env.VAULT_TURNSTILE_SECRET || '';
-  const enabled = process.env.VAULT_REGISTRATION === '1' && Boolean(siteKey) === Boolean(turnstileSecret);
+  // Public sign-up stays closed unless a bot check is configured. Running open
+  // without Turnstile needs an explicit opt-out (tests / private networks only).
+  const allowNoCaptcha = process.env.VAULT_REGISTRATION_ALLOW_NO_CAPTCHA === '1';
+  const captchaReady = Boolean(siteKey) && Boolean(turnstileSecret);
+  const enabled = process.env.VAULT_REGISTRATION === '1' &&
+    (captchaReady || (allowNoCaptcha && !siteKey && !turnstileSecret));
+  if (process.env.VAULT_REGISTRATION === '1' && !enabled) {
+    console.warn(
+      'Pendaftaran akun DITUTUP: VAULT_REGISTRATION=1 tapi VAULT_TURNSTILE_SITE_KEY/VAULT_TURNSTILE_SECRET belum lengkap.'
+    );
+  }
   const turnstile = enabled && Boolean(siteKey);
   const accountCookieName = secure ? '__Host-brankas.account' : 'brankas.account';
   const maxAccounts = 12;
   const base = path.join(dataDir, 'accounts');
   const registryPath = path.join(base, 'registry.db');
   const runtimes = new Map();
-  let creating = false;
   let tenantUploads = 0;
-  let tenantAuthBusy = false;
+  // Registration and every tenant login share one hashing queue (one vCPU).
+  const tenantQueue = createAuthQueue();
+  const unknownLogins = new Map();
+  let unknownGlobal = { count: 0, windowStart: 0 };
+  // Hashed once in the background at startup, so even the first unknown-username
+  // request costs exactly one compare, the same as a real account.
+  const dummyHash = bcrypt.hash(crypto.randomBytes(18).toString('base64'), bcryptRounds);
+  dummyHash.catch(() => {});
   let registry;
   let secret;
 
@@ -160,7 +165,7 @@ function mountAccounts(app, { dataDir, createVaultApp, getOwnerApp, ownerUsernam
     return res.json({ enabled: true, siteKey, quotaBytes: QUOTA_BYTES });
   });
 
-  app.post('/api/register', express.json({ limit: '4kb' }), (req, res, next) => {
+  app.post('/api/register', express.json({ limit: '4kb', inflate: false }), (req, res, next) => {
     res.set('Cache-Control', 'no-store');
     if (!enabled) return res.status(404).json({ error: 'Pendaftaran belum dibuka.' });
     const ip = registrationIp(req);
@@ -176,7 +181,7 @@ function mountAccounts(app, { dataDir, createVaultApp, getOwnerApp, ownerUsernam
       if (!device || !network) return res.status(403).json({ error: 'Muat ulang formulir pendaftaran.' });
       const networkHash = digest('network', network);
       const deviceHash = digest('device', device);
-      if (creating || tenantAuthBusy || !consumeAttempt(db, networkHash, deviceHash)) {
+      if (tenantQueue.busy || !consumeAttempt(db, networkHash, deviceHash)) {
         return res.status(429).json({ error: 'Pendaftaran sedang dibatasi. Coba lagi nanti.' });
       }
       const { username: raw, password, turnstileToken } = req.body || {};
@@ -193,8 +198,10 @@ function mountAccounts(app, { dataDir, createVaultApp, getOwnerApp, ownerUsernam
       const conflict = () => res.status(409).json({ error: 'Nama pengguna, jaringan, atau browser ini sudah dipakai mendaftar.' });
       if (taken.get(username, networkHash, deviceHash)) return conflict();
       if (count.get().n >= maxAccounts) return res.status(503).json({ error: 'Kapasitas akun baru sudah penuh.' });
+      return tenantQueue.run(() => provisionAccount(db, { username, password, turnstileToken, networkHash, deviceHash, taken, count, conflict }));
+    }
 
-      creating = true;
+    async function provisionAccount(db, { username, password, turnstileToken, networkHash, deviceHash, taken, count, conflict }) {
       const id = crypto.randomUUID();
       const dir = path.join(base, id);
       let directoryCreated = false;
@@ -236,11 +243,16 @@ function mountAccounts(app, { dataDir, createVaultApp, getOwnerApp, ownerUsernam
         throw err;
       } finally {
         key.fill(0);
-        creating = false;
       }
       return res.status(201).json({ ok: true, username, loginUrl: `/drive/${username}/` });
     }
-    register().catch(next);
+    register().catch((err) => {
+      if (err && err.authQueueFull) {
+        if (!res.headersSent) res.status(429).json({ error: 'Pendaftaran sedang dibatasi. Coba lagi nanti.' });
+        return;
+      }
+      next(err);
+    });
   });
 
   function findRegisteredAccount(username) {
@@ -266,27 +278,69 @@ function mountAccounts(app, { dataDir, createVaultApp, getOwnerApp, ownerUsernam
     if (!fs.existsSync(path.join(dir, 'secrets.json'))) throw new Error('Drive credentials missing');
     const tenant = createVaultApp({
       dataDir: dir, username, quotaBytes: QUOTA_BYTES, turnstile, rememberAccount,
-      async authGate(req, res, handler) {
-        if (creating || tenantAuthBusy) return res.status(429).json({ error: 'Server sedang memverifikasi akun lain. Coba lagi.' });
-        tenantAuthBusy = true;
-        try {
-          return await handler(req, res);
-        } finally {
-          tenantAuthBusy = false;
-        }
+      // Waits in the shared tenant queue; a full queue rejects with authQueueFull (-> 429).
+      authGate(req, res, handler, { priority = false } = {}) {
+        return tenantQueue.run(() => handler(req, res), {
+          priority,
+          cancelled: () => res.destroyed || res.headersSent,
+        });
       },
     });
     runtimes.set(username, tenant);
     return tenant;
   }
 
-  app.post('/api/login', express.json({ limit: '4kb' }), (req, res, next) => {
+  function unknownLoginLimit(ip) {
+    const now = Date.now();
+    const key = networkFor(ip) || String(ip);
+    if (unknownGlobal.windowStart < now - WINDOW_MS) unknownGlobal = { count: 0, windowStart: now };
+    let entry = unknownLogins.get(key);
+    if (entry && entry.lockedUntil > now) {
+      return { ok: false, error: `Terlalu banyak percobaan. Coba lagi dalam ${Math.ceil((entry.lockedUntil - now) / 60000)} menit.` };
+    }
+    if (!entry || entry.windowStart < now - WINDOW_MS) entry = { count: 0, windowStart: now, lockedUntil: 0 };
+    if (unknownGlobal.count >= UNKNOWN_LOGIN_GLOBAL_MAX) {
+      return { ok: false, error: 'Terlalu banyak percobaan login global. Coba lagi nanti.' };
+    }
+    entry.count += 1;
+    unknownGlobal.count += 1;
+    if (entry.count >= UNKNOWN_LOGIN_MAX) entry.lockedUntil = now + WINDOW_MS;
+    if (unknownLogins.size > 10000) {
+      for (const [k, v] of unknownLogins) {
+        if (v.windowStart < now - WINDOW_MS && v.lockedUntil <= now) unknownLogins.delete(k);
+      }
+    }
+    unknownLogins.set(key, entry);
+    return { ok: true };
+  }
+
+  // Unknown usernames cost the same bcrypt work as real ones, so response time
+  // does not reveal which names exist (the owner's included).
+  async function rejectUnknownLogin(req, res) {
+    const limit = unknownLoginLimit(clientIpFromRequest(req));
+    if (!limit.ok) return res.status(429).json({ error: limit.error });
+    const password = typeof req.body?.password === 'string' ? req.body.password.slice(0, 200) : '';
+    await tenantQueue.run(async () => {
+      await bcrypt.compare(password, await dummyHash);
+    }, { cancelled: () => res.destroyed });
+    return res.status(401).json({ error: 'Nama pengguna atau password salah.' });
+  }
+
+  app.post('/api/login', express.json({ limit: '4kb', inflate: false }), (req, res, next) => {
     res.set('Cache-Control', 'no-store');
     const value = req.body?.username;
     const username = typeof value === 'string' ? value.trim().toLowerCase() : '';
     if (!USERNAME.test(username)) return res.status(400).json({ error: 'Isi nama pengguna yang valid.' });
     const drive = getDriveApp(username);
-    if (!drive) return res.status(401).json({ error: 'Nama pengguna atau password salah.' });
+    if (!drive) {
+      return rejectUnknownLogin(req, res).catch((err) => {
+        if (err && err.authQueueFull) {
+          if (!res.headersSent) res.status(429).json({ error: err.message });
+          return;
+        }
+        next(err);
+      });
+    }
     req.body.username = username;
     return drive(req, res, next);
   });
