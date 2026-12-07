@@ -3,7 +3,7 @@
  */
 'use strict';
 
-const APP_VERSION = '135';
+const APP_VERSION = '136';
 const CACHE = 'vraxtal-vault-v' + APP_VERSION;
 
 // Static shell assets - NEVER precache /vault or index.html (session/CSRF)
@@ -15,6 +15,7 @@ const PRECACHE = [
   '/css/material-login.css?v=' + APP_VERSION,
   '/js/vault.js?v=' + APP_VERSION,
   '/js/login.js?v=' + APP_VERSION,
+  '/js/theme.js?v=' + APP_VERSION,
   '/branding/app-icon-192.png?v=' + APP_VERSION,
   '/branding/app-icon-512.png?v=' + APP_VERSION,
   '/branding/app-icon-192-maskable.png?v=' + APP_VERSION,

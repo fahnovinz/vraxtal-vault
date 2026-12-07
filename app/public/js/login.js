@@ -402,8 +402,8 @@ function setMfaMode(mode) {
   }
   if (useRecoveryToggle) {
     useRecoveryToggle.textContent = useRecoveryMode
-      ? 'Back to 6-digit code'
-      : 'Use recovery code instead';
+      ? 'Kembali ke kode 6 digit'
+      : 'Pakai recovery code';
   }
   syncCodeActionsLayout();
 }
@@ -420,6 +420,7 @@ function setRecoveryMode(on) {
     }
   } else if (loginTotp) {
     loginTotp.value = '';
+    syncOtpCells();
     try {
       loginTotp.focus({ preventScroll: true });
     } catch (_) {
@@ -565,6 +566,7 @@ function openTotpModal(opts) {
   if (!totpModal) return;
   setTotpErr(opts.error || '');
   if (loginTotp) loginTotp.value = '';
+  syncOtpCells();
   if (loginRecovery) loginRecovery.value = '';
   pendingPasskeyOptions = null;
   setRecoveryMode(false);
@@ -613,6 +615,7 @@ function closeTotpModal() {
   } catch (_) {}
   setTotpErr('');
   if (loginTotp) loginTotp.value = '';
+  syncOtpCells();
   pendingPassword = '';
   pendingPasskeyOptions = null;
 }
@@ -996,6 +999,7 @@ if (totpForm) {
           loginRecovery.focus();
         } else if (loginTotp) {
           loginTotp.value = '';
+          syncOtpCells();
           loginTotp.focus();
         }
         if (totpSubmit) {
@@ -1053,14 +1057,48 @@ document.addEventListener('keydown', function (e) {
   }
 });
 
+/** Mirror the one real TOTP input into six visual boxes. */
+function syncOtpCells() {
+  const otpCells = document.querySelectorAll('.otp-cell');
+  if (!loginTotp || !otpCells.length) return;
+  const v = loginTotp.value;
+  const focused = document.activeElement === loginTotp;
+  const active = Math.min(v.length, otpCells.length - 1);
+  otpCells.forEach(function (cell, i) {
+    cell.textContent = v[i] || '';
+    cell.classList.toggle('is-filled', i < v.length);
+    cell.classList.toggle('is-active', focused && i === active);
+  });
+}
+
 // Auto-format: digits only
 if (loginTotp) {
   loginTotp.addEventListener('input', function () {
     const v = loginTotp.value.replace(/\D/g, '').slice(0, 6);
     if (loginTotp.value !== v) loginTotp.value = v;
     setTotpErr('');
+    syncOtpCells();
   });
+  loginTotp.addEventListener('focus', syncOtpCells);
+  loginTotp.addEventListener('blur', syncOtpCells);
 }
+
+// Show / hide password (eye button next to the field)
+document.querySelectorAll('[data-pass-toggle]').forEach(function (btn) {
+  const input = document.getElementById(btn.getAttribute('data-pass-toggle'));
+  if (!input) return;
+  btn.addEventListener('click', function () {
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    btn.setAttribute('aria-pressed', show ? 'true' : 'false');
+    btn.setAttribute('aria-label', show ? 'Sembunyikan password' : 'Tampilkan password');
+    try {
+      input.focus({ preventScroll: true });
+    } catch (_) {
+      input.focus();
+    }
+  });
+});
 
 async function setupRegistration() {
   if (currentDrive) return;

@@ -1439,7 +1439,7 @@
       if (v === 'closed') return false;
       if (v === 'open') return true;
     } catch (e) { /* ignore */ }
-    return false; // default desktop: closed
+    return true; // default desktop: docked sidebar (Ruang layout)
   }
 
   function openSidebar() {
@@ -5010,6 +5010,7 @@
     }
     bindUpload($('#uploadBtn'));
     bindUpload($('#uploadBtnSidebar'));
+    bindUpload($('#mobileUploadFab'));
 
     const bulkClear = $('#bulkClear');
     if (bulkClear) {

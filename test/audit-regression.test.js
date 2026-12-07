@@ -348,44 +348,59 @@ test('large upload finalization is queued, polled, and never builds full plainte
   assert.match(vaultSrc, /const CHUNK_CONCURRENCY_MAX = 4/);
 });
 
-test('Material redesign keeps live server controls wired without weaker security claims (UI1)', () => {
+test('Ruang redesign keeps live server controls wired without weaker security claims (UI1)', () => {
   const publicDir = path.join(__dirname, '..', 'app', 'public');
   const html = fs.readFileSync(path.join(publicDir, 'vault.html'), 'utf8');
   const login = fs.readFileSync(path.join(publicDir, 'index.html'), 'utf8');
   const js = fs.readFileSync(path.join(publicDir, 'js', 'vault.js'), 'utf8');
-  const material = fs.readFileSync(path.join(publicDir, 'css', 'material.css'), 'utf8');
+  const loginJs = fs.readFileSync(path.join(publicDir, 'js', 'login.js'), 'utf8');
   const materialLogin = fs.readFileSync(path.join(publicDir, 'css', 'material-login.css'), 'utf8');
 
-  assert.match(html, /id="serverCenterBtn"/);
-  assert.match(html, /id="lockVaultBtn"/);
+  assert.match(html, /id="workspaceServerBtn"/);
   assert.match(html, /id="serverModal"/);
+  assert.match(html, /id="serverRefreshBtn"/);
   assert.match(html, /id="viewerSecurityStatus"/);
-  assert.match(js, /serverCenterBtn\.addEventListener\('click', openServerCenter\)/);
-  assert.match(js, /lockVaultBtn\.addEventListener\('click', lockCurrentVaultSession\)/);
+  assert.match(js, /workspaceServerBtn\.addEventListener\('click', openServerCenter\)/);
+  assert.match(js, /logoutBtn\.addEventListener\('click', lockCurrentVaultSession\)/);
   assert.match(js, /state\.runtimeStatus = data \|\| null/);
-  assert.match(material, /--emerald:\s*#0f9d58/);
+  // Login stays password + optional TOTP; the OTP boxes only mirror the one real input.
   assert.match(materialLogin, /Authentication behavior remains password \+ optional TOTP/);
-  assert.doesNotMatch(html + login + js, /zero[- ]knowledge|default:\s*1234|LUKS/i);
+  assert.match(login, /id="login-totp"[\s\S]*autocomplete="one-time-code"/);
+  assert.match(loginJs, /function syncOtpCells\(\)/);
+  assert.doesNotMatch(html + login + js + loginJs, /zero[- ]knowledge|default:\s*1234|LUKS/i);
 });
 
-test('v125 redesign changes the Vault structure instead of only recoloring it (UI2)', () => {
+test('Ruang redesign ships light/dark themes without inline scripts (UI2)', () => {
   const publicDir = path.join(__dirname, '..', 'app', 'public');
   const html = fs.readFileSync(path.join(publicDir, 'vault.html'), 'utf8');
+  const login = fs.readFileSync(path.join(publicDir, 'index.html'), 'utf8');
   const js = fs.readFileSync(path.join(publicDir, 'js', 'vault.js'), 'utf8');
+  const theme = fs.readFileSync(path.join(publicDir, 'js', 'theme.js'), 'utf8');
   const css = fs.readFileSync(path.join(publicDir, 'css', 'material.css'), 'utf8');
+  const loginCss = fs.readFileSync(path.join(publicDir, 'css', 'material-login.css'), 'utf8');
+  const sw = fs.readFileSync(path.join(publicDir, 'sw.js'), 'utf8');
 
-  assert.match(html, /class="vault-overview"/);
-  assert.match(html, /class="vault-overview-grid"/);
-  assert.match(html, /id="mainStorageFill"/);
-  assert.match(html, /class="mobile-bottom-nav"/);
+  for (const page of [html, login]) {
+    // theme.js must run before the stylesheets (no flash) and CSP forbids inline <script>.
+    assert.ok(page.indexOf('/js/theme.js?v=') < page.indexOf('/css/'), 'theme.js must load before CSS');
+    assert.doesNotMatch(page, /<script>(?!<\/script>)/, 'no inline scripts under script-src self');
+    assert.match(page, /data-theme-toggle/);
+  }
+  assert.match(sw, /'\/js\/theme\.js\?v=' \+ APP_VERSION/);
+  assert.match(theme, /prefers-color-scheme: dark/);
+  assert.match(theme, /localStorage\.setItem\(KEY, next\)/);
+  for (const sheet of [css, loginCss]) {
+    assert.match(sheet, /:root\[data-theme="dark"\]\s*\{/);
+    assert.match(sheet, /--accent:\s*#2f5bff/);
+  }
+  // Phone: list rows, floating upload button outside the (transformed) app bar.
   assert.match(html, /id="mobileUploadFab"/);
-  assert.match(html, /id="libraryTitle"/);
+  assert.ok(html.indexOf('id="mobileUploadFab"') > html.indexOf('</header>'), 'FAB must live outside the topbar');
+  assert.match(js, /bindUpload\(\$\('#mobileUploadFab'\)\)/);
   assert.match(js, /function favoriteButtonHtml\(item\)/);
-  assert.match(js, /mobileUploadFab\.addEventListener\('click', pickFiles\)/);
-  assert.match(js, /mainStorageFill\.style\.width = usedPct/);
-  assert.match(css, /VaultScreen uses list cards on phones/);
-  assert.match(css, /\.material-app-v2 \.media-open\s*\{[\s\S]*grid-template-columns: 92px/);
-  assert.match(css, /\.mobile-bottom-nav\s*\{[\s\S]*position: fixed/);
+  assert.match(css, /Phones: files as list rows with persistent metadata/);
+  assert.match(css, /\.material-app-v2 \.media-open\s*\{[\s\S]*grid-template-columns: 84px/);
+  assert.doesNotMatch(css, /container:\s*vault-shell/, 'a size container would trap fixed bars inside the shell');
 });
 
 test('new features DB tables and share link encryption bundle helper test', async (t) => {
