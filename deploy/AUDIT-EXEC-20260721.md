@@ -21,7 +21,7 @@ VPS. Isi secret, nama file user, dan credential tunnel tidak disalin.
 |----|---------|------|
 | O1 | Backup terjadwal ganda: cron root 02:00 **dan** `brankas-backup.timer` 02:00 → tiap hari salah satu "skipped: another run is active" (noise, race tidak perlu) | Entri cron dihapus; timer systemd (Persistent + journal) jadi satu-satunya scheduler. Cron kosong terverifikasi, next run 22 Jul 02:00 UTC |
 | O2 | `KEEP_COUNT=1` di unit backup | **Bukan bug** — disengaja (disk 25G hanya muat ~1 generasi 4.2G). Tidak diubah |
-| O3 | Bug `df -P --output` di backup.sh (gagal 20 Jul 14:47) | Sudah diperbaiki sesi Taka; script prod==lokal, backup 21 Jul sukses. Tidak ada aksi |
+| O3 | Bug `df -P --output` di backup.sh (gagal 20 Jul 14:47) | Sudah diperbaiki; script prod==lokal, backup 21 Jul sukses. Tidak ada aksi |
 
 ## Fix kode (dideploy, PWA v118)
 
