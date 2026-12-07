@@ -1,4 +1,4 @@
-# AUDIT-EXEC 2026-07-20 — Full-Stack Audit Report (Taka)
+# AUDIT-EXEC 2026-07-20 — Full-Stack Audit Report
 
 Sumber: `VRAXTAL-VAULT-Audit-Report-20260720.pdf`  
 Scope eksekusi: temuan F1–F10 (F11/F12 info only, no code change).
